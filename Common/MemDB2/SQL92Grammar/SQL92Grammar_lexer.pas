@@ -75,70 +75,74 @@ begin
   7:
                         return(Ord(delimited_identifier));
   8:
-                        return(Ord(digit));
+                                             return(Ord(approximate_numeric_token));
   9:
-                        return(Ord(not_equals_operator));
+                          return(Ord(exact_numeric_token));
   10:
-                        return(Ord(greater_than_or_equals_operator));
+                        return(Ord(unsigned_integer_token));
   11:
-                        return(Ord(less_than_or_equals_operator));
+                        return(Ord(not_equals_operator));
   12:
-                        return(Ord(concatenation_operator));
+                        return(Ord(greater_than_or_equals_operator));
   13:
-                        return(Ord(double_period));
+                        return(Ord(less_than_or_equals_operator));
   14:
-                        ; //Ignore space.
+                        return(Ord(concatenation_operator));
   15:
-                        ; //Ignore tab.
+                        return(Ord(double_period));
   16:
-                        ; //Ignore CR.
+                        ; //Ignore space.
   17:
-                        ; //Ignore LF.
+                        ; //Ignore tab.
   18:
-                        return(Ord(double_quote));
+                        ; //Ignore CR.
   19:
-                        return(Ord(percent));
+                        ; //Ignore LF.
   20:
-                        return(Ord(ampersand));
+                        return(Ord(double_quote));
   21:
-                        return(Ord(quote));
+                        return(Ord(percent));
   22:
-                        return(Ord(left_paren));
+                        return(Ord(ampersand));
   23:
-                        return(Ord(right_paren));
+                        return(Ord(quote));
   24:
-                        return(Ord(left_bracket));
+                        return(Ord(left_paren));
   25:
-                        return(Ord(right_bracket));
+                        return(Ord(right_paren));
   26:
-                        return(Ord(asterisk));
+                        return(Ord(left_bracket));
   27:
-                        return(Ord(plus_sign));
+                        return(Ord(right_bracket));
   28:
-                        return(Ord(comma));
+                        return(Ord(asterisk));
   29:
-                        return(Ord(minus_sign));
+                        return(Ord(plus_sign));
   30:
-                        return(Ord(period));
+                        return(Ord(comma));
   31:
-                        return(Ord(solidus));
+                        return(Ord(minus_sign));
   32:
-                        return(Ord(colon));
+                        return(Ord(period));
   33:
-                        return(Ord(semicolon));
+                        return(Ord(solidus));
   34:
-                        return(Ord(less_than_operator));
+                        return(Ord(colon));
   35:
-                        return(Ord(equals_operator));
+                        return(Ord(semicolon));
   36:
-                        return(Ord(greater_than_operator));
+                        return(Ord(less_than_operator));
   37:
-                        return(Ord(question_mark));
+                        return(Ord(equals_operator));
   38:
-                        return(Ord(underscore));
+                        return(Ord(greater_than_operator));
   39:
-                        return(Ord(vertical_bar));
+                        return(Ord(question_mark));
   40:
+                        return(Ord(underscore));
+  41:
+                        return(Ord(vertical_bar));
+  42:
                         return(Ord(LEX_ERROR));
 
   end;
@@ -153,111 +157,111 @@ type YYTRec = record
 
 const
 
-yynmarks   = 80;
-yynmatches = 80;
-yyntrans   = 111;
-yynstates  = 60;
+yynmarks   = 84;
+yynmatches = 84;
+yyntrans   = 126;
+yynstates  = 66;
 
 yyk : array [1..yynmarks] of Integer = (
   { 0: }
   { 1: }
   { 2: }
   2,
-  40,
+  42,
   { 3: }
   2,
-  40,
+  42,
   { 4: }
   2,
-  40,
+  42,
   { 5: }
   2,
-  40,
+  42,
   { 6: }
-  21,
-  40,
+  23,
+  42,
   { 7: }
   2,
-  40,
+  42,
   { 8: }
-  18,
-  40,
+  20,
+  42,
   { 9: }
-  8,
-  40,
+  10,
+  42,
   { 10: }
-  34,
-  40,
+  32,
+  42,
   { 11: }
   36,
-  40,
+  42,
   { 12: }
-  39,
-  40,
-  { 13: }
-  30,
-  40,
-  { 14: }
-  14,
-  40,
-  { 15: }
-  15,
-  40,
-  { 16: }
-  16,
-  40,
-  { 17: }
-  17,
-  { 18: }
-  19,
-  40,
-  { 19: }
-  20,
-  40,
-  { 20: }
-  22,
-  40,
-  { 21: }
-  23,
-  40,
-  { 22: }
-  24,
-  40,
-  { 23: }
-  25,
-  40,
-  { 24: }
-  26,
-  40,
-  { 25: }
-  27,
-  40,
-  { 26: }
-  28,
-  40,
-  { 27: }
-  29,
-  40,
-  { 28: }
-  31,
-  40,
-  { 29: }
-  32,
-  40,
-  { 30: }
-  33,
-  40,
-  { 31: }
-  35,
-  40,
-  { 32: }
-  37,
-  40,
-  { 33: }
   38,
+  42,
+  { 13: }
+  41,
+  42,
+  { 14: }
+  16,
+  42,
+  { 15: }
+  17,
+  42,
+  { 16: }
+  18,
+  42,
+  { 17: }
+  19,
+  { 18: }
+  21,
+  42,
+  { 19: }
+  22,
+  42,
+  { 20: }
+  24,
+  42,
+  { 21: }
+  25,
+  42,
+  { 22: }
+  26,
+  42,
+  { 23: }
+  27,
+  42,
+  { 24: }
+  28,
+  42,
+  { 25: }
+  29,
+  42,
+  { 26: }
+  30,
+  42,
+  { 27: }
+  31,
+  42,
+  { 28: }
+  33,
+  42,
+  { 29: }
+  34,
+  42,
+  { 30: }
+  35,
+  42,
+  { 31: }
+  37,
+  42,
+  { 32: }
+  39,
+  42,
+  { 33: }
   40,
+  42,
   { 34: }
-  40,
+  42,
   { 35: }
   2,
   { 36: }
@@ -272,32 +276,42 @@ yyk : array [1..yynmarks] of Integer = (
   { 43: }
   7,
   { 44: }
-  9,
-  { 45: }
-  11,
-  { 46: }
   10,
+  { 45: }
+  9,
+  { 46: }
   { 47: }
-  12,
+  9,
   { 48: }
-  13,
+  15,
   { 49: }
-  2,
+  11,
   { 50: }
-  3,
+  13,
   { 51: }
-  4,
+  12,
   { 52: }
-  6,
+  14,
   { 53: }
   2,
   { 54: }
-  2,
+  3,
   { 55: }
+  4,
   { 56: }
+  6,
   { 57: }
   { 58: }
+  8,
   { 59: }
+  2,
+  { 60: }
+  2,
+  { 61: }
+  { 62: }
+  { 63: }
+  { 64: }
+  { 65: }
   1
 );
 
@@ -306,101 +320,101 @@ yym : array [1..yynmatches] of Integer = (
 { 1: }
 { 2: }
   2,
-  40,
+  42,
 { 3: }
   2,
-  40,
+  42,
 { 4: }
   2,
-  40,
+  42,
 { 5: }
   2,
-  40,
+  42,
 { 6: }
-  21,
-  40,
+  23,
+  42,
 { 7: }
   2,
-  40,
+  42,
 { 8: }
-  18,
-  40,
+  20,
+  42,
 { 9: }
-  8,
-  40,
+  10,
+  42,
 { 10: }
-  34,
-  40,
+  32,
+  42,
 { 11: }
   36,
-  40,
+  42,
 { 12: }
-  39,
-  40,
-{ 13: }
-  30,
-  40,
-{ 14: }
-  14,
-  40,
-{ 15: }
-  15,
-  40,
-{ 16: }
-  16,
-  40,
-{ 17: }
-  17,
-{ 18: }
-  19,
-  40,
-{ 19: }
-  20,
-  40,
-{ 20: }
-  22,
-  40,
-{ 21: }
-  23,
-  40,
-{ 22: }
-  24,
-  40,
-{ 23: }
-  25,
-  40,
-{ 24: }
-  26,
-  40,
-{ 25: }
-  27,
-  40,
-{ 26: }
-  28,
-  40,
-{ 27: }
-  29,
-  40,
-{ 28: }
-  31,
-  40,
-{ 29: }
-  32,
-  40,
-{ 30: }
-  33,
-  40,
-{ 31: }
-  35,
-  40,
-{ 32: }
-  37,
-  40,
-{ 33: }
   38,
+  42,
+{ 13: }
+  41,
+  42,
+{ 14: }
+  16,
+  42,
+{ 15: }
+  17,
+  42,
+{ 16: }
+  18,
+  42,
+{ 17: }
+  19,
+{ 18: }
+  21,
+  42,
+{ 19: }
+  22,
+  42,
+{ 20: }
+  24,
+  42,
+{ 21: }
+  25,
+  42,
+{ 22: }
+  26,
+  42,
+{ 23: }
+  27,
+  42,
+{ 24: }
+  28,
+  42,
+{ 25: }
+  29,
+  42,
+{ 26: }
+  30,
+  42,
+{ 27: }
+  31,
+  42,
+{ 28: }
+  33,
+  42,
+{ 29: }
+  34,
+  42,
+{ 30: }
+  35,
+  42,
+{ 31: }
+  37,
+  42,
+{ 32: }
+  39,
+  42,
+{ 33: }
   40,
+  42,
 { 34: }
-  40,
+  42,
 { 35: }
   2,
 { 36: }
@@ -415,32 +429,42 @@ yym : array [1..yynmatches] of Integer = (
 { 43: }
   7,
 { 44: }
-  9,
-{ 45: }
-  11,
-{ 46: }
   10,
+{ 45: }
+  9,
+{ 46: }
 { 47: }
-  12,
+  9,
 { 48: }
-  13,
+  15,
 { 49: }
-  2,
+  11,
 { 50: }
-  3,
+  13,
 { 51: }
-  4,
+  12,
 { 52: }
-  6,
+  14,
 { 53: }
   2,
 { 54: }
-  2,
+  3,
 { 55: }
+  4,
 { 56: }
+  6,
 { 57: }
 { 58: }
+  8,
 { 59: }
+  2,
+{ 60: }
+  2,
+{ 61: }
+{ 62: }
+{ 63: }
+{ 64: }
+{ 65: }
   1
 );
 
@@ -462,14 +486,14 @@ yyt : array [1..yyntrans] of YYTrec = (
   ( cc: [ '+' ]; s: 25),
   ( cc: [ ',' ]; s: 26),
   ( cc: [ '-' ]; s: 27),
-  ( cc: [ '.' ]; s: 13),
+  ( cc: [ '.' ]; s: 10),
   ( cc: [ '/' ]; s: 28),
   ( cc: [ '0'..'9' ]; s: 9),
   ( cc: [ ':' ]; s: 29),
   ( cc: [ ';' ]; s: 30),
-  ( cc: [ '<' ]; s: 10),
+  ( cc: [ '<' ]; s: 11),
   ( cc: [ '=' ]; s: 31),
-  ( cc: [ '>' ]; s: 11),
+  ( cc: [ '>' ]; s: 12),
   ( cc: [ '?' ]; s: 32),
   ( cc: [ 'A','C'..'M','O'..'T','V','W','Y','Z','a'..'t',
             'v'..'z' ]; s: 3),
@@ -480,7 +504,7 @@ yyt : array [1..yyntrans] of YYTrec = (
   ( cc: [ '[' ]; s: 22),
   ( cc: [ ']' ]; s: 23),
   ( cc: [ '_' ]; s: 33),
-  ( cc: [ '|' ]; s: 12),
+  ( cc: [ '|' ]; s: 13),
 { 1: }
   ( cc: [ #1..#8,#11,#12,#14..#31,'!','#','$','@','\',
             '^','`','{','}'..#255 ]; s: 34),
@@ -498,14 +522,14 @@ yyt : array [1..yyntrans] of YYTrec = (
   ( cc: [ '+' ]; s: 25),
   ( cc: [ ',' ]; s: 26),
   ( cc: [ '-' ]; s: 27),
-  ( cc: [ '.' ]; s: 13),
+  ( cc: [ '.' ]; s: 10),
   ( cc: [ '/' ]; s: 28),
   ( cc: [ '0'..'9' ]; s: 9),
   ( cc: [ ':' ]; s: 29),
   ( cc: [ ';' ]; s: 30),
-  ( cc: [ '<' ]; s: 10),
+  ( cc: [ '<' ]; s: 11),
   ( cc: [ '=' ]; s: 31),
-  ( cc: [ '>' ]; s: 11),
+  ( cc: [ '>' ]; s: 12),
   ( cc: [ '?' ]; s: 32),
   ( cc: [ 'A','C'..'M','O'..'T','V','W','Y','Z','a'..'t',
             'v'..'z' ]; s: 3),
@@ -516,7 +540,7 @@ yyt : array [1..yyntrans] of YYTrec = (
   ( cc: [ '[' ]; s: 22),
   ( cc: [ ']' ]; s: 23),
   ( cc: [ '_' ]; s: 33),
-  ( cc: [ '|' ]; s: 12),
+  ( cc: [ '|' ]; s: 13),
 { 2: }
   ( cc: [ '0'..'9','A'..'M','O'..'Z','_','a'..'m','o'..'z' ]; s: 36),
   ( cc: [ 'N','n' ]; s: 35),
@@ -538,15 +562,19 @@ yyt : array [1..yyntrans] of YYTrec = (
   ( cc: [ #1..'!','#'..#255 ]; s: 42),
   ( cc: [ '"' ]; s: 43),
 { 9: }
+  ( cc: [ '.' ]; s: 45),
+  ( cc: [ '0'..'9' ]; s: 44),
+  ( cc: [ 'E','e' ]; s: 46),
 { 10: }
-  ( cc: [ '=' ]; s: 45),
-  ( cc: [ '>' ]; s: 44),
-{ 11: }
-  ( cc: [ '=' ]; s: 46),
-{ 12: }
-  ( cc: [ '|' ]; s: 47),
-{ 13: }
   ( cc: [ '.' ]; s: 48),
+  ( cc: [ '0'..'9' ]; s: 47),
+{ 11: }
+  ( cc: [ '=' ]; s: 50),
+  ( cc: [ '>' ]; s: 49),
+{ 12: }
+  ( cc: [ '=' ]; s: 51),
+{ 13: }
+  ( cc: [ '|' ]; s: 52),
 { 14: }
 { 15: }
 { 16: }
@@ -570,14 +598,14 @@ yyt : array [1..yyntrans] of YYTrec = (
 { 34: }
 { 35: }
   ( cc: [ '0'..'9','A'..'H','J'..'Z','_','a'..'h','j'..'z' ]; s: 36),
-  ( cc: [ 'I','i' ]; s: 49),
+  ( cc: [ 'I','i' ]; s: 53),
 { 36: }
   ( cc: [ '0'..'9','A'..'Z','_','a'..'z' ]; s: 36),
 { 37: }
   ( cc: [ #1..'&','('..#255 ]; s: 37),
-  ( cc: [ '''' ]; s: 50),
+  ( cc: [ '''' ]; s: 54),
 { 38: }
-  ( cc: [ '''' ]; s: 51),
+  ( cc: [ '''' ]; s: 55),
   ( cc: [ '0','1' ]; s: 38),
 { 39: }
   ( cc: [ #1..'&','('..#255 ]; s: 39),
@@ -585,7 +613,7 @@ yyt : array [1..yyntrans] of YYTrec = (
 { 40: }
   ( cc: [ '''' ]; s: 39),
 { 41: }
-  ( cc: [ '''' ]; s: 52),
+  ( cc: [ '''' ]; s: 56),
   ( cc: [ '0'..'9','A'..'F','a'..'f' ]; s: 41),
 { 42: }
   ( cc: [ #1..'!','#'..#255 ]; s: 42),
@@ -593,33 +621,50 @@ yyt : array [1..yyntrans] of YYTrec = (
 { 43: }
   ( cc: [ '"' ]; s: 42),
 { 44: }
+  ( cc: [ '.' ]; s: 45),
+  ( cc: [ '0'..'9' ]; s: 44),
+  ( cc: [ 'E','e' ]; s: 46),
 { 45: }
+  ( cc: [ '0'..'9' ]; s: 45),
+  ( cc: [ 'E','e' ]; s: 46),
 { 46: }
+  ( cc: [ '+','-' ]; s: 57),
+  ( cc: [ '0'..'9' ]; s: 58),
 { 47: }
+  ( cc: [ '0'..'9' ]; s: 47),
+  ( cc: [ 'E','e' ]; s: 46),
 { 48: }
 { 49: }
-  ( cc: [ '0'..'9','A'..'N','P'..'Z','_','a'..'n','p'..'z' ]; s: 36),
-  ( cc: [ 'O','o' ]; s: 53),
 { 50: }
-  ( cc: [ '''' ]; s: 37),
 { 51: }
 { 52: }
 { 53: }
-  ( cc: [ '0'..'9','A'..'M','O'..'Z','_','a'..'m','o'..'z' ]; s: 36),
-  ( cc: [ 'N','n' ]; s: 54),
+  ( cc: [ '0'..'9','A'..'N','P'..'Z','_','a'..'n','p'..'z' ]; s: 36),
+  ( cc: [ 'O','o' ]; s: 59),
 { 54: }
-  ( cc: [ #9,#10,#13,' ' ]; s: 55),
-  ( cc: [ '0'..'9','A'..'Z','_','a'..'z' ]; s: 36),
+  ( cc: [ '''' ]; s: 37),
 { 55: }
-  ( cc: [ #9,#10,#13,' ' ]; s: 55),
-  ( cc: [ 'J','j' ]; s: 56),
 { 56: }
-  ( cc: [ 'O','o' ]; s: 57),
 { 57: }
-  ( cc: [ 'I','i' ]; s: 58),
+  ( cc: [ '0'..'9' ]; s: 58),
 { 58: }
-  ( cc: [ 'N','n' ]; s: 59)
+  ( cc: [ '0'..'9' ]; s: 58),
 { 59: }
+  ( cc: [ '0'..'9','A'..'M','O'..'Z','_','a'..'m','o'..'z' ]; s: 36),
+  ( cc: [ 'N','n' ]; s: 60),
+{ 60: }
+  ( cc: [ #9,#10,#13,' ' ]; s: 61),
+  ( cc: [ '0'..'9','A'..'Z','_','a'..'z' ]; s: 36),
+{ 61: }
+  ( cc: [ #9,#10,#13,' ' ]; s: 61),
+  ( cc: [ 'J','j' ]; s: 62),
+{ 62: }
+  ( cc: [ 'O','o' ]; s: 63),
+{ 63: }
+  ( cc: [ 'I','i' ]; s: 64),
+{ 64: }
+  ( cc: [ 'N','n' ]; s: 65)
+{ 65: }
 );
 
 yykl : array [0..yynstates-1] of Integer = (
@@ -670,19 +715,25 @@ yykl : array [0..yynstates-1] of Integer = (
 { 44: } 69,
 { 45: } 70,
 { 46: } 71,
-{ 47: } 72,
-{ 48: } 73,
-{ 49: } 74,
-{ 50: } 75,
-{ 51: } 76,
-{ 52: } 77,
-{ 53: } 78,
-{ 54: } 79,
-{ 55: } 80,
+{ 47: } 71,
+{ 48: } 72,
+{ 49: } 73,
+{ 50: } 74,
+{ 51: } 75,
+{ 52: } 76,
+{ 53: } 77,
+{ 54: } 78,
+{ 55: } 79,
 { 56: } 80,
-{ 57: } 80,
-{ 58: } 80,
-{ 59: } 80
+{ 57: } 81,
+{ 58: } 81,
+{ 59: } 82,
+{ 60: } 83,
+{ 61: } 84,
+{ 62: } 84,
+{ 63: } 84,
+{ 64: } 84,
+{ 65: } 84
 );
 
 yykh : array [0..yynstates-1] of Integer = (
@@ -732,20 +783,26 @@ yykh : array [0..yynstates-1] of Integer = (
 { 43: } 68,
 { 44: } 69,
 { 45: } 70,
-{ 46: } 71,
-{ 47: } 72,
-{ 48: } 73,
-{ 49: } 74,
-{ 50: } 75,
-{ 51: } 76,
-{ 52: } 77,
-{ 53: } 78,
-{ 54: } 79,
+{ 46: } 70,
+{ 47: } 71,
+{ 48: } 72,
+{ 49: } 73,
+{ 50: } 74,
+{ 51: } 75,
+{ 52: } 76,
+{ 53: } 77,
+{ 54: } 78,
 { 55: } 79,
-{ 56: } 79,
-{ 57: } 79,
-{ 58: } 79,
-{ 59: } 80
+{ 56: } 80,
+{ 57: } 80,
+{ 58: } 81,
+{ 59: } 82,
+{ 60: } 83,
+{ 61: } 83,
+{ 62: } 83,
+{ 63: } 83,
+{ 64: } 83,
+{ 65: } 84
 );
 
 yyml : array [0..yynstates-1] of Integer = (
@@ -796,19 +853,25 @@ yyml : array [0..yynstates-1] of Integer = (
 { 44: } 69,
 { 45: } 70,
 { 46: } 71,
-{ 47: } 72,
-{ 48: } 73,
-{ 49: } 74,
-{ 50: } 75,
-{ 51: } 76,
-{ 52: } 77,
-{ 53: } 78,
-{ 54: } 79,
-{ 55: } 80,
+{ 47: } 71,
+{ 48: } 72,
+{ 49: } 73,
+{ 50: } 74,
+{ 51: } 75,
+{ 52: } 76,
+{ 53: } 77,
+{ 54: } 78,
+{ 55: } 79,
 { 56: } 80,
-{ 57: } 80,
-{ 58: } 80,
-{ 59: } 80
+{ 57: } 81,
+{ 58: } 81,
+{ 59: } 82,
+{ 60: } 83,
+{ 61: } 84,
+{ 62: } 84,
+{ 63: } 84,
+{ 64: } 84,
+{ 65: } 84
 );
 
 yymh : array [0..yynstates-1] of Integer = (
@@ -858,20 +921,26 @@ yymh : array [0..yynstates-1] of Integer = (
 { 43: } 68,
 { 44: } 69,
 { 45: } 70,
-{ 46: } 71,
-{ 47: } 72,
-{ 48: } 73,
-{ 49: } 74,
-{ 50: } 75,
-{ 51: } 76,
-{ 52: } 77,
-{ 53: } 78,
-{ 54: } 79,
+{ 46: } 70,
+{ 47: } 71,
+{ 48: } 72,
+{ 49: } 73,
+{ 50: } 74,
+{ 51: } 75,
+{ 52: } 76,
+{ 53: } 77,
+{ 54: } 78,
 { 55: } 79,
-{ 56: } 79,
-{ 57: } 79,
-{ 58: } 79,
-{ 59: } 80
+{ 56: } 80,
+{ 57: } 80,
+{ 58: } 81,
+{ 59: } 82,
+{ 60: } 83,
+{ 61: } 83,
+{ 62: } 83,
+{ 63: } 83,
+{ 64: } 83,
+{ 65: } 84
 );
 
 yytl : array [0..yynstates-1] of Integer = (
@@ -885,56 +954,62 @@ yytl : array [0..yynstates-1] of Integer = (
 { 7: } 76,
 { 8: } 78,
 { 9: } 80,
-{ 10: } 80,
-{ 11: } 82,
-{ 12: } 83,
-{ 13: } 84,
-{ 14: } 85,
-{ 15: } 85,
-{ 16: } 85,
-{ 17: } 85,
-{ 18: } 85,
-{ 19: } 85,
-{ 20: } 85,
-{ 21: } 85,
-{ 22: } 85,
-{ 23: } 85,
-{ 24: } 85,
-{ 25: } 85,
-{ 26: } 85,
-{ 27: } 85,
-{ 28: } 85,
-{ 29: } 85,
-{ 30: } 85,
-{ 31: } 85,
-{ 32: } 85,
-{ 33: } 85,
-{ 34: } 85,
-{ 35: } 85,
-{ 36: } 87,
-{ 37: } 88,
-{ 38: } 90,
-{ 39: } 92,
-{ 40: } 94,
-{ 41: } 95,
-{ 42: } 97,
-{ 43: } 99,
-{ 44: } 100,
-{ 45: } 100,
-{ 46: } 100,
-{ 47: } 100,
-{ 48: } 100,
-{ 49: } 100,
-{ 50: } 102,
-{ 51: } 103,
-{ 52: } 103,
-{ 53: } 103,
-{ 54: } 105,
-{ 55: } 107,
-{ 56: } 109,
-{ 57: } 110,
-{ 58: } 111,
-{ 59: } 112
+{ 10: } 83,
+{ 11: } 85,
+{ 12: } 87,
+{ 13: } 88,
+{ 14: } 89,
+{ 15: } 89,
+{ 16: } 89,
+{ 17: } 89,
+{ 18: } 89,
+{ 19: } 89,
+{ 20: } 89,
+{ 21: } 89,
+{ 22: } 89,
+{ 23: } 89,
+{ 24: } 89,
+{ 25: } 89,
+{ 26: } 89,
+{ 27: } 89,
+{ 28: } 89,
+{ 29: } 89,
+{ 30: } 89,
+{ 31: } 89,
+{ 32: } 89,
+{ 33: } 89,
+{ 34: } 89,
+{ 35: } 89,
+{ 36: } 91,
+{ 37: } 92,
+{ 38: } 94,
+{ 39: } 96,
+{ 40: } 98,
+{ 41: } 99,
+{ 42: } 101,
+{ 43: } 103,
+{ 44: } 104,
+{ 45: } 107,
+{ 46: } 109,
+{ 47: } 111,
+{ 48: } 113,
+{ 49: } 113,
+{ 50: } 113,
+{ 51: } 113,
+{ 52: } 113,
+{ 53: } 113,
+{ 54: } 115,
+{ 55: } 116,
+{ 56: } 116,
+{ 57: } 116,
+{ 58: } 117,
+{ 59: } 118,
+{ 60: } 120,
+{ 61: } 122,
+{ 62: } 124,
+{ 63: } 125,
+{ 64: } 126,
+{ 65: } 127
 );
 
 yyth : array [0..yynstates-1] of Integer = (
@@ -947,57 +1022,63 @@ yyth : array [0..yynstates-1] of Integer = (
 { 6: } 75,
 { 7: } 77,
 { 8: } 79,
-{ 9: } 79,
-{ 10: } 81,
-{ 11: } 82,
-{ 12: } 83,
-{ 13: } 84,
-{ 14: } 84,
-{ 15: } 84,
-{ 16: } 84,
-{ 17: } 84,
-{ 18: } 84,
-{ 19: } 84,
-{ 20: } 84,
-{ 21: } 84,
-{ 22: } 84,
-{ 23: } 84,
-{ 24: } 84,
-{ 25: } 84,
-{ 26: } 84,
-{ 27: } 84,
-{ 28: } 84,
-{ 29: } 84,
-{ 30: } 84,
-{ 31: } 84,
-{ 32: } 84,
-{ 33: } 84,
-{ 34: } 84,
-{ 35: } 86,
-{ 36: } 87,
-{ 37: } 89,
-{ 38: } 91,
-{ 39: } 93,
-{ 40: } 94,
-{ 41: } 96,
-{ 42: } 98,
-{ 43: } 99,
-{ 44: } 99,
-{ 45: } 99,
-{ 46: } 99,
-{ 47: } 99,
-{ 48: } 99,
-{ 49: } 101,
-{ 50: } 102,
-{ 51: } 102,
-{ 52: } 102,
-{ 53: } 104,
-{ 54: } 106,
-{ 55: } 108,
-{ 56: } 109,
-{ 57: } 110,
-{ 58: } 111,
-{ 59: } 111
+{ 9: } 82,
+{ 10: } 84,
+{ 11: } 86,
+{ 12: } 87,
+{ 13: } 88,
+{ 14: } 88,
+{ 15: } 88,
+{ 16: } 88,
+{ 17: } 88,
+{ 18: } 88,
+{ 19: } 88,
+{ 20: } 88,
+{ 21: } 88,
+{ 22: } 88,
+{ 23: } 88,
+{ 24: } 88,
+{ 25: } 88,
+{ 26: } 88,
+{ 27: } 88,
+{ 28: } 88,
+{ 29: } 88,
+{ 30: } 88,
+{ 31: } 88,
+{ 32: } 88,
+{ 33: } 88,
+{ 34: } 88,
+{ 35: } 90,
+{ 36: } 91,
+{ 37: } 93,
+{ 38: } 95,
+{ 39: } 97,
+{ 40: } 98,
+{ 41: } 100,
+{ 42: } 102,
+{ 43: } 103,
+{ 44: } 106,
+{ 45: } 108,
+{ 46: } 110,
+{ 47: } 112,
+{ 48: } 112,
+{ 49: } 112,
+{ 50: } 112,
+{ 51: } 112,
+{ 52: } 112,
+{ 53: } 114,
+{ 54: } 115,
+{ 55: } 115,
+{ 56: } 115,
+{ 57: } 116,
+{ 58: } 117,
+{ 59: } 119,
+{ 60: } 121,
+{ 61: } 123,
+{ 62: } 124,
+{ 63: } 125,
+{ 64: } 126,
+{ 65: } 126
 );
 
 
@@ -1074,7 +1155,9 @@ end(*yylex*);
         string_literal_continuation: result := 'string_literal_continuation';
         hex_string_literal_start: result := 'hex_string_literal_start';
         delimited_identifier: result := 'delimited_identifier';
-        digit: result := 'digit';
+        unsigned_integer_token: result := 'unsigned_integer_token';
+        exact_numeric_token: result := 'exact_numeric_token';
+        approximate_numeric_token: result := 'approximate_numeric_token';
         not_equals_operator: result := 'not_equals_operator';
         greater_than_or_equals_operator: result := 'greater_than_or_equals_operator';
         less_than_or_equals_operator: result := 'less_than_or_equals_operator';
@@ -1148,6 +1231,7 @@ end(*yylex*);
 	_CONTINUE: result := '_CONTINUE';
 	_CONVERT: result := '_CONVERT';
 	_CORRESPONDING: result := '_CORRESPONDING';
+	_COUNT: result := '_COUNT';
 	_CREATE: result := '_CREATE';
 	_CROSS: result := '_CROSS';
 	_CURRENT: result := '_CURRENT';
@@ -1334,57 +1418,16 @@ end(*yylex*);
 
         _ADA: result := '_ADA';
         _C: result := '_C';
-        _CATALOG_NAME: result := '_CATALOG_NAME';
-        _CHARACTER_SET_CATALOG: result := '_CHARACTER_SET_CATALOG';
-        _CHARACTER_SET_NAME: result := '_CHARACTER_SET_NAME';
-        _CHARACTER_SET_SCHEMA: result := '_CHARACTER_SET_SCHEMA';
-        _CLASS_ORIGIN: result := '_CLASS_ORIGIN';
         _COBOL: result := '_COBOL';
-        _COLLATION_CATALOG: result := '_COLLATION_CATALOG';
-        _COLLATION_NAME: result := '_COLLATION_NAME';
-        _COLLATION_SCHEMA: result := '_COLLATION_SCHEMA';
-        _COLUMN_NAME: result := '_COLUMN_NAME';
-        _COMMAND_FUNCTION: result := '_COMMAND_FUNCTION';
         _COMMITTED: result := '_COMMITTED';
-        _CONDITION_NUMBER: result := '_CONDITION_NUMBER';
-        _CONNECTION_NAME: result := '_CONNECTION_NAME';
-        _CONSTRAINT_CATALOG: result := '_CONSTRAINT_CATALOG';
-        _CONSTRAINT_NAME: result := '_CONSTRAINT_NAME';
-        _CONSTRAINT_SCHEMA: result := '_CONSTRAINT_SCHEMA';
-        _COUNT: result := '_COUNT';
-        _CURSOR_NAME: result := '_CURSOR_NAME';
-        _DATA: result := '_DATA';
-        _DATETIME_INTERVAL_CODE: result := '_DATETIME_INTERVAL_CODE';
-        _DATETIME_INTERVAL_PRECISION: result := '_DATETIME_INTERVAL_PRECISION';
-        _DYNAMIC_FUNCTION: result := '_DYNAMIC_FUNCTION';
-        _E: result := '_E';
         _FORTRAN: result := '_FORTRAN';
-        _LENGTH: result := '_LENGTH';
-        _MESSAGE_LENGTH: result := '_MESSAGE_LENGTH';
-        _MESSAGE_OCTET_LENGTH: result := '_MESSAGE_OCTET_LENGTH';
-        _MESSAGE_TEXT: result := '_MESSAGE_TEXT';
-        _MORE: result := '_MORE';
         _MUMPS: result := '_MUMPS';
-        _NAME: result := '_NAME';
-        _NULLABLE: result := '_NULLABLE';
-        _NUMBER: result := '_NUMBER';
         _PASCAL: result := '_PASCAL';
         _PLI: result := '_PLI';
         _REPEATABLE: result := '_REPEATABLE';
-        _RETURNED_LENGTH: result := '_RETURNED_LENGTH';
-        _RETURNED_OCTET_LENGTH: result := '_RETURNED_OCTET_LENGTH';
-        _RETURNED_SQLSTATE: result := '_RETURNED_SQLSTATE';
-        _ROW_COUNT: result := '_ROW_COUNT';
-        _SCALE: result := '_SCALE';
-        _SCHEMA_NAME: result := '_SCHEMA_NAME';
         _SERIALIZABLE: result := '_SERIALIZABLE';
-        _SERVER_NAME: result := '_SERVER_NAME';
         _SNAPSHOT: result := '_SNAPSHOT';
-        _SUBCLASS_ORIGIN: result := '_SUBCLASS_ORIGIN';
-        _TABLE_NAME: result := '_TABLE_NAME';
-        _TYPE: result := '_TYPE';
         _UNCOMMITTED: result := '_UNCOMMITTED';
-        _UNNAMED: result := '_UNNAMED';
 
       else
       end;
@@ -1431,37 +1474,22 @@ end(*yylex*);
         else if TokenUpper = ('CASE') then result := Ord(_CASE)
         else if TokenUpper = ('CAST') then result := Ord(_CAST)
         else if TokenUpper = ('CATALOG') then result := Ord(_CATALOG)
-        else if TokenUpper = ('CATALOG_NAME') then result := Ord(_CATALOG_NAME)
         else if TokenUpper = ('CHAR') then result := Ord(_CHAR)
         else if TokenUpper = ('CHARACTER') then result := Ord(_CHARACTER)
         else if TokenUpper = ('CHARACTER_LENGTH') then result := Ord(_CHARACTER_LENGTH)
-        else if TokenUpper = ('CHARACTER_SET_CATALOG') then result := Ord(_CHARACTER_SET_CATALOG)
-        else if TokenUpper = ('CHARACTER_SET_NAME') then result := Ord(_CHARACTER_SET_NAME)
-        else if TokenUpper = ('CHARACTER_SET_SCHEMA') then result := Ord(_CHARACTER_SET_SCHEMA)
         else if TokenUpper = ('CHAR_LENGTH') then result := Ord(_CHAR_LENGTH)
         else if TokenUpper = ('CHECK') then result := Ord(_CHECK)
-        else if TokenUpper = ('CLASS_ORIGIN') then result := Ord(_CLASS_ORIGIN)
         else if TokenUpper = ('CLOSE') then result := Ord(_CLOSE)
         else if TokenUpper = ('COALESCE') then result := Ord(_COALESCE)
         else if TokenUpper = ('COBOL') then result := Ord(_COBOL)
         else if TokenUpper = ('COLLATE') then result := Ord(_COLLATE)
         else if TokenUpper = ('COLLATION') then result := Ord(_COLLATION)
-        else if TokenUpper = ('COLLATION_CATALOG') then result := Ord(_COLLATION_CATALOG)
-        else if TokenUpper = ('COLLATION_NAME') then result := Ord(_COLLATION_NAME)
-        else if TokenUpper = ('COLLATION_SCHEMA') then result := Ord(_COLLATION_SCHEMA)
         else if TokenUpper = ('COLUMN') then result := Ord(_COLUMN)
-        else if TokenUpper = ('COLUMN_NAME') then result := Ord(_COLUMN_NAME)
-        else if TokenUpper = ('COMMAND_FUNCTION') then result := Ord(_COMMAND_FUNCTION)
         else if TokenUpper = ('COMMIT') then result := Ord(_COMMIT)
         else if TokenUpper = ('COMMITTED') then result := Ord(_COMMITTED)
-        else if TokenUpper = ('CONDITION_NUMBER') then result := Ord(_CONDITION_NUMBER)
         else if TokenUpper = ('CONNECT') then result := Ord(_CONNECT)
         else if TokenUpper = ('CONNECTION') then result := Ord(_CONNECTION)
-        else if TokenUpper = ('CONNECTION_NAME') then result := Ord(_CONNECTION_NAME)
         else if TokenUpper = ('CONSTRAINT') then result := Ord(_CONSTRAINT)
-        else if TokenUpper = ('CONSTRAINT_CATALOG') then result := Ord(_CONSTRAINT_CATALOG)
-        else if TokenUpper = ('CONSTRAINT_NAME') then result := Ord(_CONSTRAINT_NAME)
-        else if TokenUpper = ('CONSTRAINT_SCHEMA') then result := Ord(_CONSTRAINT_SCHEMA)
         else if TokenUpper = ('CONSTRAINTS') then result := Ord(_CONSTRAINTS)
         else if TokenUpper = ('CONTINUE') then result := Ord(_CONTINUE)
         else if TokenUpper = ('CONVERT') then result := Ord(_CONVERT)
@@ -1474,13 +1502,9 @@ end(*yylex*);
         else if TokenUpper = ('CURRENT_TIME') then result := Ord(_CURRENT_TIME)
         else if TokenUpper = ('CURRENT_TIMESTAMP') then result := Ord(_CURRENT_TIMESTAMP)
         else if TokenUpper = ('CURRENT_USER') then result := Ord(_CURRENT_USER)
-        else if TokenUpper = ('CURSOR') then result := Ord(_CURSOR)
-        else if TokenUpper = ('CURSOR_NAME') then result := Ord(_CURSOR_NAME);
+        else if TokenUpper = ('CURSOR') then result := Ord(_CURSOR);
       'D':
-        if TokenUpper = ('DATA') then result := Ord(_DATA)
-        else if TokenUpper = ('DATE') then result := Ord(_DATE)
-        else if TokenUpper = ('DATETIME_INTERVAL_CODE') then result := Ord(_DATETIME_INTERVAL_CODE)
-        else if TokenUpper = ('DATETIME_INTERVAL_PRECISION') then result := Ord(_DATETIME_INTERVAL_PRECISION)
+        if TokenUpper = ('DATE') then result := Ord(_DATE)
         else if TokenUpper = ('DAY') then result := Ord(_DAY)
         else if TokenUpper = ('DEALLOCATE') then result := Ord(_DEALLOCATE)
         else if TokenUpper = ('DEC') then result := Ord(_DEC)
@@ -1498,11 +1522,9 @@ end(*yylex*);
         else if TokenUpper = ('DISTINCT') then result := Ord(_DISTINCT)
         else if TokenUpper = ('DOMAIN') then result := Ord(_DOMAIN)
         else if TokenUpper = ('DOUBLE') then result := Ord(_DOUBLE)
-        else if TokenUpper = ('DROP') then result := Ord(_DROP)
-        else if TokenUpper = ('DYNAMIC_FUNCTION') then result := Ord(_DYNAMIC_FUNCTION);
+        else if TokenUpper = ('DROP') then result := Ord(_DROP);
       'E':
-        if TokenUpper = ('E') then result := Ord(_E)
-        else if TokenUpper = ('ELSE') then result := Ord(_ELSE)
+        if TokenUpper = ('ELSE') then result := Ord(_ELSE)
         else if TokenUpper = ('END') then result := Ord(_END)
         else if TokenUpper = ('END_EXEC') then result := Ord(_END_EXEC)
         else if TokenUpper = ('ESCAPE') then result := Ord(_ESCAPE)
@@ -1560,7 +1582,6 @@ end(*yylex*);
         else if TokenUpper = ('LAST') then result := Ord(_LAST)
         else if TokenUpper = ('LEADING') then result := Ord(_LEADING)
         else if TokenUpper = ('LEFT') then result := Ord(_LEFT)
-        else if TokenUpper = ('LENGTH') then result := Ord(_LENGTH)
         else if TokenUpper = ('LEVEL') then result := Ord(_LEVEL)
         else if TokenUpper = ('LIKE') then result := Ord(_LIKE)
         else if TokenUpper = ('LOCAL') then result := Ord(_LOCAL)
@@ -1568,18 +1589,13 @@ end(*yylex*);
       'M':
         if TokenUpper = ('MATCH') then result := Ord(_MATCH)
         else if TokenUpper = ('MAX') then result := Ord(_MAX)
-        else if TokenUpper = ('MESSAGE_LENGTH') then result := Ord(_MESSAGE_LENGTH)
-        else if TokenUpper = ('MESSAGE_OCTET_LENGTH') then result := Ord(_MESSAGE_OCTET_LENGTH)
-        else if TokenUpper = ('MESSAGE_TEXT') then result := Ord(_MESSAGE_TEXT)
         else if TokenUpper = ('MIN') then result := Ord(_MIN)
         else if TokenUpper = ('MINUTE') then result := Ord(_MINUTE)
         else if TokenUpper = ('MODULE') then result := Ord(_MODULE)
         else if TokenUpper = ('MONTH') then result := Ord(_MONTH)
-        else if TokenUpper = ('MORE') then result := Ord(_MORE)
         else if TokenUpper = ('MUMPS') then result := Ord(_MUMPS);
       'N':
-        if TokenUpper = ('NAME') then result := Ord(_NAME)
-        else if TokenUpper = ('NAMES') then result := Ord(_NAMES)
+        if TokenUpper = ('NAMES') then result := Ord(_NAMES)
         else if TokenUpper = ('NATIONAL') then result := Ord(_NATIONAL)
         else if TokenUpper = ('NATURAL') then result := Ord(_NATURAL)
         else if TokenUpper = ('NCHAR') then result := Ord(_NCHAR)
@@ -1587,9 +1603,7 @@ end(*yylex*);
         else if TokenUpper = ('NO') then result := Ord(_NO)
         else if TokenUpper = ('NOT') then result := Ord(_NOT)
         else if TokenUpper = ('NULL') then result := Ord(_NULL)
-        else if TokenUpper = ('NULLABLE') then result := Ord(_NULLABLE)
         else if TokenUpper = ('NULLIF') then result := Ord(_NULLIF)
-        else if TokenUpper = ('NUMBER') then result := Ord(_NUMBER)
         else if TokenUpper = ('NUMERIC') then result := Ord(_NUMERIC);
       'O':
         if TokenUpper = ('OCTET_LENGTH') then result := Ord(_OCTET_LENGTH)
@@ -1624,24 +1638,17 @@ end(*yylex*);
         else if TokenUpper = ('RELATIVE') then result := Ord(_RELATIVE)
         else if TokenUpper = ('REPEATABLE') then result := Ord(_REPEATABLE)
         else if TokenUpper = ('RESTRICT') then result := Ord(_RESTRICT)
-        else if TokenUpper = ('RETURNED_LENGTH') then result := Ord(_RETURNED_LENGTH)
-        else if TokenUpper = ('RETURNED_OCTET_LENGTH') then result := Ord(_RETURNED_OCTET_LENGTH)
-        else if TokenUpper = ('RETURNED_SQLSTATE') then result := Ord(_RETURNED_SQLSTATE)
         else if TokenUpper = ('REVOKE') then result := Ord(_REVOKE)
         else if TokenUpper = ('RIGHT') then result := Ord(_RIGHT)
         else if TokenUpper = ('ROLLBACK') then result := Ord(_ROLLBACK)
-        else if TokenUpper = ('ROW_COUNT') then result := Ord(_ROW_COUNT)
         else if TokenUpper = ('ROWS') then result := Ord(_ROWS);
       'S':
         if TokenUpper = ('SCHEMA') then result := Ord(_SCHEMA)
-        else if TokenUpper = ('SCHEMA_NAME') then result := Ord(_SCHEMA_NAME)
-        else if TokenUpper = ('SCALE') then result := Ord(_SCALE)
         else if TokenUpper = ('SCROLL') then result := Ord(_SCROLL)
         else if TokenUpper = ('SECOND') then result := Ord(_SECOND)
         else if TokenUpper = ('SECTION') then result := Ord(_SECTION)
         else if TokenUpper = ('SELECT') then result := Ord(_SELECT)
         else if TokenUpper = ('SERIALIZABLE') then result := Ord(_SERIALIZABLE)
-        else if TokenUpper = ('SERVER_NAME') then result := Ord(_SERVER_NAME)
         else if TokenUpper = ('SESSION') then result := Ord(_SESSION)
         else if TokenUpper = ('SESSION_USER') then result := Ord(_SESSION_USER)
         else if TokenUpper = ('SET') then result := Ord(_SET)
@@ -1654,13 +1661,11 @@ end(*yylex*);
         else if TokenUpper = ('SQLCODE') then result := Ord(_SQLCODE)
         else if TokenUpper = ('SQLERROR') then result := Ord(_SQLERROR)
         else if TokenUpper = ('SQLSTATE') then result := Ord(_SQLSTATE)
-        else if TokenUpper = ('SUBCLASS_ORIGIN') then result := Ord(_SUBCLASS_ORIGIN)
         else if TokenUpper = ('SUBSTRING') then result := Ord(_SUBSTRING)
         else if TokenUpper = ('SUM') then result := Ord(_SUM)
         else if TokenUpper = ('SYSTEM_USER') then result := Ord(_SYSTEM_USER);
       'T':
         if TokenUpper = ('TABLE') then result := Ord(_TABLE)
-        else if TokenUpper = ('TABLE_NAME') then result := Ord(_TABLE_NAME)
         else if TokenUpper = ('TEMPORARY') then result := Ord(_TEMPORARY)
         else if TokenUpper = ('THEN') then result := Ord(_THEN)
         else if TokenUpper = ('TIME') then result := Ord(_TIME)
@@ -1673,14 +1678,12 @@ end(*yylex*);
         else if TokenUpper = ('TRANSLATE') then result := Ord(_TRANSLATE)
         else if TokenUpper = ('TRANSLATION') then result := Ord(_TRANSLATION)
         else if TokenUpper = ('TRIM') then result := Ord(_TRIM)
-        else if TokenUpper = ('TRUE') then result := Ord(_TRUE)
-        else if TokenUpper = ('TYPE') then result := Ord(_TYPE);
+        else if TokenUpper = ('TRUE') then result := Ord(_TRUE);
       'U':
         if TokenUpper = ('UNION') then result := Ord(_UNION)
         else if TokenUpper = ('UNIQUE') then result := Ord(_UNIQUE)
         else if TokenUpper = ('UNCOMMITTED') then result := Ord(_UNCOMMITTED)
         else if TokenUpper = ('UNKNOWN') then result := Ord(_UNKNOWN)
-        else if TokenUpper = ('UNNAMED') then result := Ord(_UNNAMED)
         else if TokenUpper = ('UPDATE') then result := Ord(_UPDATE)
         else if TokenUpper = ('UPPER') then result := Ord(_UPPER)
         else if TokenUpper = ('USAGE') then result := Ord(_USAGE)

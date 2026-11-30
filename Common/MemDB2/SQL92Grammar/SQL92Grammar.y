@@ -33,18 +33,24 @@ uses
   YYSType_incl,
 {$ENDIF}
   yacclib_oo, SQL92Grammar_lexer, Classes, SQL92Grammar_parser_debug,
-  SysUtils, SQL92Nodes;
+  SysUtils, SQL92Nodes, Trackables;
 
 %}
 
 %classname SQL92GrammarParser
 
+%classvar  ParseTracker: TTracker;
+%classvar  ParseResult: TSqlSynNode;
+%classvar  yySqlErrs: integer;
+
 %classfunc  constructor Create;
 %classfunc  destructor Destroy; override;
+%classfunc  function WrappedParse: integer;
 %classfunc  procedure yyerror ( msg : String ); override;
 %classfunc  procedure yyaction_debug(State: integer; Action: integer); override;
 %classfunc  function MakeClass(ClassType: TSQLSynNodeClass): TSQLSynNode;
 %classfunc  function WrapJoinAsQuery(Join: TSqlSynNode): TSqlSynNode;
+%classfunc  procedure AddParens(Node: TSqlSynNode);
 %classfunc  function CheckContinuation(S: string; T: TSQLSynLiteralType): boolean;
 %classfunc function HandleContinuation(S: string; T: TSQlSynLiteralType): string;
 %classfunc  function CheckDelimIdent(S: string): boolean;
@@ -70,7 +76,9 @@ uses
                 string_literal_continuation
                 hex_string_literal_start
                 delimited_identifier
-                digit
+                unsigned_integer_token
+                exact_numeric_token
+                approximate_numeric_token
                 not_equals_operator
                 greater_than_or_equals_operator
                 less_than_or_equals_operator
@@ -144,6 +152,7 @@ uses
 		_CONTINUE
 		_CONVERT
 		_CORRESPONDING
+		_COUNT
 		_CREATE
 		_CROSS
 		_CURRENT
@@ -328,59 +337,20 @@ uses
 		_YEAR
 		_ZONE
 
+                /* Non-reserved words used as keywords; see non_reserved_keyword. */
 		 _ADA
 		 _C
-		 _CATALOG_NAME
-		 _CHARACTER_SET_CATALOG
-		 _CHARACTER_SET_NAME
-		 _CHARACTER_SET_SCHEMA
-		 _CLASS_ORIGIN
 		 _COBOL
-		 _COLLATION_CATALOG
-		 _COLLATION_NAME
-		 _COLLATION_SCHEMA
-		 _COLUMN_NAME
-		 _COMMAND_FUNCTION
 		 _COMMITTED
-		 _CONDITION_NUMBER
-		 _CONNECTION_NAME
-		 _CONSTRAINT_CATALOG
-		 _CONSTRAINT_NAME
-		 _CONSTRAINT_SCHEMA
-		 _COUNT
-		 _CURSOR_NAME
-		 _DATA
-		 _DATETIME_INTERVAL_CODE
-		 _DATETIME_INTERVAL_PRECISION
-		 _DYNAMIC_FUNCTION
-		 _E
 		 _FORTRAN
-		 _LENGTH
-		 _MESSAGE_LENGTH
-		 _MESSAGE_OCTET_LENGTH
-		 _MESSAGE_TEXT
-		 _MORE
 		 _MUMPS
-		 _NAME
-		 _NULLABLE
-		 _NUMBER
 		 _PASCAL
 		 _PLI
 		 _REPEATABLE
-		 _RETURNED_LENGTH
-		 _RETURNED_OCTET_LENGTH
-		 _RETURNED_SQLSTATE
-		 _ROW_COUNT
-		 _SCALE
-		 _SCHEMA_NAME
 		 _SERIALIZABLE
-		 _SERVER_NAME
 		 _SNAPSHOT
-		 _SUBCLASS_ORIGIN
-		 _TABLE_NAME
-		 _TYPE
 		 _UNCOMMITTED
-		 _UNNAMED
+
                  LEX_ERROR /* Does not appear anywhere in the grammar */
 
 %< plus_sign minus_sign
@@ -408,8 +378,33 @@ uses
 
   regular_identifier : identifier_body          { $$.Text := UTF8ToString(Lexer.yytext);
                                                   $$.Obj := MakeClass(TSQLSynIdent);
+                                                  $$.Obj.SNodeType := sntIdent;
                                                   with $$.Obj as TSQLSynIdent do
-                                                    IdentName := $$.Text; }
+                                                    begin IdentName := $$.Text; SqlText := $$.Text; end; }
+        |       non_reserved_keyword            { $$.Text := $1.Text;
+                                                  $$.Obj := MakeClass(TSQLSynIdent);
+                                                  $$.Obj.SNodeType := sntIdent;
+                                                  with $$.Obj as TSQLSynIdent do
+                                                    begin IdentName := $$.Text; SqlText := $$.Text; end; }
+        ;
+
+  /* SQL-92 non-reserved words that the grammar uses as keywords somewhere,
+     but which may still be used as names. Non-reserved words the grammar
+     does not use are not keywords in the lexer at all. */
+
+  non_reserved_keyword :
+                _ADA                            { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _C                              { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _COBOL                          { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _FORTRAN                        { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _MUMPS                          { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _PASCAL                         { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _PLI                            { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _COMMITTED                      { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _REPEATABLE                     { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _SERIALIZABLE                   { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _SNAPSHOT                       { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _UNCOMMITTED                    { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
         ;
 
 /*
@@ -424,92 +419,46 @@ uses
                                                 { $$ := $1; }
         ;
 
+  /* Numbers are lexed whole (see the .l), so no spaces are allowed
+     inside them, and a column called E is not mistaken for an exponent. */
+
   exact_numeric_literal :
-                unsigned_integer exact_numeric_literal_opt
-                                                { $$ := $1;
-                                                  if Length($2.Text) > 0 then
-                                                  begin
-                                                    with $$.Obj as TSQLSynLiteral do
-                                                    begin
-                                                      Assert($$.text = Text);
-                                                      $$.text := $$.text + $2.text;
-                                                      Text := $$.text;
-                                                      LitType := sltExactNumeric;
-                                                    end;
-                                                  end; }
-	|	period unsigned_integer         { $$ := $2;
+                unsigned_integer
+                                                { $$ := $1; }
+	|	exact_numeric_token             { $$.text := UTF8ToString(Lexer.yytext);
+                                                  $$.Obj := MakeClass(TSQLSynLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynLiteral do
                                                   begin
+                                                    ExprType := setLiteral;
                                                     LitType := sltExactNumeric;
-                                                    Assert($$.text = Text);
-                                                    $$.text := '.' + $$.text;
-                                                    Text := $$.Text;
+                                                    Text := $$.text;
                                                   end; }
         ;
 
-  exact_numeric_literal_opt :
-                /* empty */                     { $$.text := ''; $$.Obj := nil; }
-        |       period                          { $$.text := '.'; $$.Obj := nil; }
-        |       period unsigned_integer         {
-                                                  Assert($2.Text = ($2.Obj as TSQLSynLiteral).Text);
-                                                  $$.text := '.' + $2.Text;
-                                                  $2.Obj.Free;
-                                                  $$.Obj := nil; }
-        ;
-
-  unsigned_integer : digit                      { $$.text := UTF8ToString(Lexer.yytext);
+  unsigned_integer : unsigned_integer_token     { $$.text := UTF8ToString(Lexer.yytext);
                                                   $$.Obj := MakeClass(TSQLSynLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynLiteral do
                                                   begin
                                                     ExprType := setLiteral;
                                                     LitType := sltUnsInt;
                                                     Text := $$.text;
                                                   end; }
-        |            unsigned_integer  digit    { Assert($1.Text = ($1.Obj as TSQLSynLiteral).Text);
-                                                  $$ := $1;
-                                                  $$.Text := $1.Text + UTF8ToString(Lexer.yytext);
-                                                  ($$.Obj as TSQLSynLiteral).Text := $$.Text; }
         ;
 
-  approximate_numeric_literal : mantissa _E exponent
-                                                {
-                                                  Assert($1.Text = ($1.Obj as TSQLSynLiteral).Text);
-                                                  Assert($3.Text = ($1.Obj as TSQLSynLiteral).Text);
-                                                  $$ := $1;
-                                                  $$.Text := $$.Text + 'E' + $3.Text;
-                                                  with $$.Obj as TSqlSynLiteral do
+  approximate_numeric_literal : approximate_numeric_token
+                                                { (* Normalise to upper case E, no + on the exponent. *)
+                                                  $$.text := UpperCase(UTF8ToString(Lexer.yytext));
+                                                  $$.text := StringReplace($$.text, 'E+', 'E', []);
+                                                  $$.Obj := MakeClass(TSQLSynLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
+                                                  with $$.Obj as TSQLSynLiteral do
                                                   begin
-                                                    Text := $$.Text;
+                                                    ExprType := setLiteral;
                                                     LitType := sltApproxNumeric;
-                                                  end;
-                                                  $3.Obj.Free; }
-        ;
-
-  mantissa : exact_numeric_literal
-                                                { $$ := $1; }
-        ;
-
-  exponent : signed_integer
-                                                { $$ := $1; }
-        ;
-
-  signed_integer :
-                sign unsigned_integer
-                                                { $$ := $2;
-                                                  with $$.Obj as TSQLSynLiteral do
-                                                  begin
-                                                    if $1.text <> '+' then
-                                                    begin
-                                                      Assert($$.Text = Text);
-                                                      $$.Text := $1.Text + $$.Text;
-                                                      Text := $$.Text;
-                                                    end;
-                                                    LitType := sltInt;
+                                                    Text := $$.text;
                                                   end; }
-        |       unsigned_integer
-                                                { $$ := $1;
-                                                  with $$.Obj as TSQLSynLiteral do
-                                                    LitType := sltInt; }
         ;
 
   sign : plus_sign
@@ -542,6 +491,7 @@ uses
                                                 { yyinfo('National character string interpreted as plain UTF-8 string.');
                                                   $$.Text := $1.Text + $2.Text;
                                                   $$.Obj := MakeClass(TSQLSynLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynLiteral do
                                                   begin
                                                     Text := $$.Text;
@@ -582,6 +532,7 @@ uses
         bit_string_literal_cont
                                                 { $$.Text := $1.Text + $2.Text;
                                                   $$.Obj := MakeClass(TSQLSynLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynLiteral do
                                                   begin
                                                     Text := $$.Text;
@@ -620,6 +571,7 @@ uses
         hex_string_literal_cont
                                                 { $$.Text := $1.Text + $2.Text;
                                                   $$.Obj := MakeClass(TSQLSynLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynLiteral do
                                                   begin
                                                     Text := $$.Text;
@@ -662,6 +614,7 @@ uses
                                                     yyerror('Not a valid character string');
                                                   end;
                                                   $$.Obj := MakeClass(TSqlSynLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynLiteral do
                                                   begin
                                                     Text := $$.Text;
@@ -716,10 +669,14 @@ uses
 
   schema_name :
                 identifier period identifier    { $$.Text := $1.Text + '.' + $3.Text;
+                                                  TmpStr := ($1.Obj as TSqlSynIdent).SqlText + '.' + ($3.Obj as TSqlSynIdent).SqlText;
                                                   $1.Obj.Free;
                                                   $$.Obj := $3.Obj;
                                                   with $$.Obj as TSQLSynIdent do
-                                                    IdentName := $$.Text; }
+                                                  begin
+                                                    IdentName := $$.Text;
+                                                    SqlText := TmpStr;
+                                                  end; }
         |       identifier
                                                 { $$ := $1; }
         ;
@@ -745,8 +702,9 @@ uses
                                                     yyerror('Not a valid delimited identifier.');
                                                   end;
                                                   $$.Obj := MakeClass(TSQLSynIdent);
+                                                  $$.Obj.SNodeType := sntIdent;
                                                   with $$.Obj as TSQLSynIdent do
-                                                    IdentName := $$.Text; }
+                                                    begin IdentName := $$.Text; SqlText := UTF8ToString(Lexer.yytext); end; }
         ;
 
   SQL_language_identifier :
@@ -798,6 +756,7 @@ uses
                                                     TmpIST := istPlainInt;
                                                   end;
                                                   $$.Obj := MakeClass(TSQLSynIntervalStringLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynIntervalStringLiteral do
                                                   begin
                                                     ExprType := setLiteral;
@@ -843,11 +802,13 @@ uses
                 _MODULE
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynModule);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSQLSynNamedStructural do
                                                     StructuralType := sstModule; }
         |       _MODULE  module_name
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynModule);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSQLSynNamedStructural do
                                                   begin
                                                     StructuralType := sstModule;
@@ -857,11 +818,13 @@ uses
         |       _MODULE  module_character_set_specification
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynModule);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSQLSynNamedStructural do
                                                     StructuralType := sstModule; }
         |       _MODULE  module_name module_character_set_specification
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynModule);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSQLSynNamedStructural do
                                                   begin
                                                     StructuralType := sstModule;
@@ -885,6 +848,7 @@ uses
         _LANGUAGE language_name
                                                 { $$.Text := $2.Text;
                                                   $$.Obj := MakeClass(TSqlSynIdent);
+                                                  $$.Obj.SNodeType := sntIdent;
                                                   with $$.Obj as TSqlSynIdent do
                                                   begin
                                                     IdentName := $$.Text;
@@ -894,25 +858,26 @@ uses
 
   language_name :
                 _ADA
-                                                { $$.Text := (Lexer as SQL92GrammarLexer).TokenName(yychar); $$.Obj := nil; }
+                                                { $$.Text := UpperCase(UTF8ToString(Lexer.yytext)); $$.Obj := nil; }
         |       _C
-                                                { $$.Text := (Lexer as SQL92GrammarLexer).TokenName(yychar); $$.Obj := nil; }
+                                                { $$.Text := UpperCase(UTF8ToString(Lexer.yytext)); $$.Obj := nil; }
         |       _COBOL
-                                                { $$.Text := (Lexer as SQL92GrammarLexer).TokenName(yychar); $$.Obj := nil; }
+                                                { $$.Text := UpperCase(UTF8ToString(Lexer.yytext)); $$.Obj := nil; }
         |       _FORTRAN
-                                                { $$.Text := (Lexer as SQL92GrammarLexer).TokenName(yychar); $$.Obj := nil; }
+                                                { $$.Text := UpperCase(UTF8ToString(Lexer.yytext)); $$.Obj := nil; }
         |       _MUMPS
-                                                { $$.Text := (Lexer as SQL92GrammarLexer).TokenName(yychar); $$.Obj := nil; }
+                                                { $$.Text := UpperCase(UTF8ToString(Lexer.yytext)); $$.Obj := nil; }
         |       _PASCAL
-                                                { $$.Text := (Lexer as SQL92GrammarLexer).TokenName(yychar); $$.Obj := nil; }
+                                                { $$.Text := UpperCase(UTF8ToString(Lexer.yytext)); $$.Obj := nil; }
         |       _PLI
-                                                { $$.Text := (Lexer as SQL92GrammarLexer).TokenName(yychar); $$.Obj := nil; }
+                                                { $$.Text := UpperCase(UTF8ToString(Lexer.yytext)); $$.Obj := nil; }
         ;
 
   module_authorization_clause :
 		_SCHEMA schema_name
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynModuleAuth);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynModuleAuth do
                                                   begin
                                                     StructuralType := sstModuleAuth;
@@ -922,6 +887,7 @@ uses
 	|	_AUTHORIZATION module_authorization_identifier
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynModuleAuth);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynModuleAuth do
                                                   begin
                                                     StructuralType := sstModuleAuth;
@@ -931,6 +897,7 @@ uses
 	|	_SCHEMA schema_name _AUTHORIZATION module_authorization_identifier
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynModuleAuth);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynModuleAuth do
                                                   begin
                                                     StructuralType := sstModuleAuth;
@@ -960,11 +927,12 @@ uses
                 temporary_table_declaration_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCreateOrDeclTable);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynCreateOrDeclTable do
                                                   begin
                                                     StructuralType := sstCreateOrDecl;
                                                     CreateOrDeclType := codTable;
-                                                    TempOpts := dtoLocalTemporary;
+                                                    TempOpts := dtoLocalTemporary; Declared := true;
                                                     InsertTailChild($5.Obj);
                                                     Name := $5.Obj as TSqlSynIdent;
                                                     InsertTailChild($6.Obj);
@@ -1009,7 +977,7 @@ uses
   table_element_list_opt :
         /* Empty */
                                                 { $$.Text := '';
-                                                  $$.Obj := MakeClass(TSqlSynList); }
+                                                  $$.Obj := MakeClass(TSqlSynList); $$.Obj.SNodeType := sntList; }
         |       table_element_list_opt comma table_element
                                                 { $$ := $1;
                                                   if Assigned($3.Obj) then
@@ -1035,6 +1003,7 @@ uses
                 collate_clause_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynColDef);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynColDef do
                                                   begin
                                                     StructuralType := sstColDef;
@@ -1072,7 +1041,7 @@ uses
 
   column_constraint_definition_opts :
         /* Empty */
-                                                { $$.Text := ''; $$.Obj := MakeClass(TSqlSynList); }
+                                                { $$.Text := ''; $$.Obj := MakeClass(TSqlSynList); $$.Obj.SNodeType := sntList; }
         |       column_constraint_definition_opts column_constraint_definition
                                                 { $$ := $1;
                                                   //Text IGNORED marks that the last constraint was an ignored (NIL)
@@ -1169,53 +1138,63 @@ uses
 		_CHARACTER character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString; }
 	|	_CHAR character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString; }
 	|	_CHARACTER _VARYING character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString; }
 	|	_CHAR _VARYING character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString; }
 	|	_VARCHAR character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString; }
 	|	_CHARACTER
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString;
                                                   yyinfo('Representing single chars as strings.');}
 	|	_CHAR
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString;
                                                   yyinfo('Representing single chars as strings.');}
 	|	_CHARACTER _VARYING
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString; }
 	|	_CHAR _VARYING
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString; }
 	|	_VARCHAR
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString; }
         ;
@@ -1235,64 +1214,76 @@ uses
 		_NATIONAL _CHARACTER character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString; }
 	|	_NATIONAL _CHAR character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString; }
 	|	_NCHAR character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString; }
 	|	_NATIONAL _CHARACTER _VARYING character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString; }
 	|	_NATIONAL _CHAR _VARYING character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString; }
 	|	_NCHAR _VARYING character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString; }
 	|	_NATIONAL _CHARACTER
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString;
                                                   yyinfo('Representing single chars as strings.');}
 	|	_NATIONAL _CHAR
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString;
                                                   yyinfo('Representing single chars as strings.');}
 	|	_NCHAR
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString;
                                                   yyinfo('Representing single chars as strings.');}
 	|	_NATIONAL _CHARACTER _VARYING
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString; }
 	|	_NATIONAL _CHAR _VARYING
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString; }
 	|	_NCHAR _VARYING
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString; }
         ;
@@ -1301,22 +1292,26 @@ uses
 		_BIT character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtBitString; }
 	|	_BIT _VARYING character_string_type_len
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtBitString; }
 	|	_BIT
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtBitString;
                                                   yyinfo('Representing single bits as bit strings.');}
 	|	_BIT _VARYING
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtBitString; }
         ;
@@ -1330,36 +1325,43 @@ uses
 	 	_NUMERIC numeric_precision_scale_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtExactNumeric; }
 	| 	_DECIMAL numeric_precision_scale_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtExactNumeric; }
 	| 	_DEC numeric_precision_scale_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtExactNumeric; }
 	|	_INTEGER
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtExactNumeric; }
 	|	_INT
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtExactNumeric; }
 	|	_SMALLINT
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtExactNumeric; }
         |       _BIGINT
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtExactNumeric; }
         ;
@@ -1389,11 +1391,13 @@ uses
 	 	_FLOAT
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtApproxNumeric; }
         |       _FLOAT left_paren precision right_paren
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtApproxNumeric;
                                                   yyinfo('Floating point precision ignored in type.');
@@ -1401,11 +1405,13 @@ uses
 	|	_REAL
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtApproxNumeric; }
 	|	_DOUBLE _PRECISION
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtApproxNumeric; }
         ;
@@ -1414,16 +1420,19 @@ uses
 		_DATE
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtDate; }
 	|       _TIME time_precision_opt tz_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtTime; }
 	|       _TIMESTAMP timestamp_precision_opt tz_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtTimestamp; }
         ;
@@ -1467,6 +1476,7 @@ uses
   interval_type : _INTERVAL interval_qualifier
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynIntervalType);
+                                                  $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynIntervalType do
                                                   begin
                                                     GeneralType := sgtInterval;
@@ -1479,6 +1489,7 @@ uses
                 start_field
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynIntervalQualifier);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSQlSynIntervalQualifier do
                                                   begin
                                                     StructuralType := sstIntervalQualifier;
@@ -1488,6 +1499,7 @@ uses
 	|	start_field _TO end_field
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynIntervalQualifier);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSQlSynIntervalQualifier do
                                                   begin
                                                     StructuralType := sstIntervalQualifier;
@@ -1497,6 +1509,7 @@ uses
         |       _SECOND single_datetime_field_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynIntervalQualifier);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSQlSynIntervalQualifier do
                                                   begin
                                                     StructuralType := sstIntervalQualifier;
@@ -1576,18 +1589,18 @@ uses
         |       identifier period identifier
                                                 { $$ := $1;
                                                   $$.Text := $$.Text + '.' + $3.Text;
-                                                  ($$.Obj as TSqlSynIdent).IdentName := $$.Text;
+                                                  ($$.Obj as TSqlSynIdent).IdentName := $$.Text; ($$.Obj as TSqlSynIdent).SqlText := ($$.Obj as TSqlSynIdent).SqlText + '.' + ($3.Obj as TSqlSynIdent).SqlText;
                                                   $3.Obj.Free; }
         |       identifier period identifier period identifier
                                                 { $$ := $1;
                                                   $$.Text := $$.Text + '.' + $3.Text + '.' + $5.Text;
-                                                  ($$.Obj as TSqlSynIdent).IdentName := $$.Text;
+                                                  ($$.Obj as TSqlSynIdent).IdentName := $$.Text; ($$.Obj as TSqlSynIdent).SqlText := ($$.Obj as TSqlSynIdent).SqlText + '.' + ($3.Obj as TSqlSynIdent).SqlText + '.' + ($5.Obj as TSqlSynIdent).SqlText;
                                                   $3.Obj.Free;
                                                   $5.Obj.Free; }
         |       identifier period identifier period identifier period identifier
                                                 { $$ := $1;
                                                   $$.Text := $$.Text + '.' + $3.Text + '.' + $5.Text + '.' + $7.Text;
-                                                  ($$.Obj as TSqlSynIdent).IdentName := $$.Text;
+                                                  ($$.Obj as TSqlSynIdent).IdentName := $$.Text; ($$.Obj as TSqlSynIdent).SqlText := ($$.Obj as TSqlSynIdent).SqlText + '.' + ($3.Obj as TSqlSynIdent).SqlText + '.' + ($5.Obj as TSqlSynIdent).SqlText + '.' + ($7.Obj as TSqlSynIdent).SqlText;
                                                   $3.Obj.Free;
                                                   $5.Obj.Free;
                                                   $7.Obj.Free; }
@@ -1600,7 +1613,7 @@ uses
                                                   with $$.Obj as TSqlsynIdent do
                                                   begin
                                                     IdentName := $$.Text;
-                                                    Wildcard := True;
+                                                    Wildcard := True; SqlText := SqlText + '.*';
                                                   end; }
         |       identifier period identifier period asterisk
                                                 { $$ := $1;
@@ -1609,7 +1622,7 @@ uses
                                                   with $$.Obj as TSqlsynIdent do
                                                   begin
                                                     IdentName := $$.Text;
-                                                    Wildcard := True;
+                                                    Wildcard := True; SqlText := SqlText + '.' + ($3.Obj as TSqlSynIdent).SqlText + '.*';
                                                   end;
                                                   $3.Obj.Free; }
         |       identifier period identifier period identifier period asterisk
@@ -1620,7 +1633,7 @@ uses
                                                   with $$.Obj as TSqlsynIdent do
                                                   begin
                                                     IdentName := $$.Text;
-                                                    Wildcard := True;
+                                                    Wildcard := True; SqlText := SqlText + '.' + ($3.Obj as TSqlSynIdent).SqlText + '.' + ($5.Obj as TSqlSynIdent).SqlText + '.*';
                                                   end;
                                                   $3.Obj.Free;
                                                   $5.Obj.Free; }
@@ -1639,6 +1652,7 @@ uses
 	|	_USER
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1648,6 +1662,7 @@ uses
 	|	_CURRENT_USER
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1657,6 +1672,7 @@ uses
 	|	_SESSION_USER
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1666,6 +1682,7 @@ uses
 	|	_SYSTEM_USER
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1675,6 +1692,7 @@ uses
 	|	_NULL
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1745,6 +1763,7 @@ uses
                                                 { $$.Text := $2.Text;
                                                   Assert(not Assigned($2.Obj));
                                                   $$.Obj := MakeClass(TSQlSynLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynLiteral do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1757,6 +1776,7 @@ uses
                                                 { $$.Text := $2.Text;
                                                   Assert(not Assigned($2.Obj));
                                                   $$.Obj := MakeClass(TSQlSynLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynLiteral do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1769,6 +1789,7 @@ uses
                                                 { $$.Text := $2.Text;
                                                   Assert(not Assigned($2.Obj));
                                                   $$.Obj := MakeClass(TSQlSynLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynLiteral do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1781,6 +1802,7 @@ uses
                 _INTERVAL interval_string interval_qualifier
                                                 { $$.Text := $2.Text + ' ' + $3.Text;
                                                   $$.Obj := MakeClass(TSQLSynIntervalLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynIntervalLiteral do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1794,6 +1816,7 @@ uses
         |       _INTERVAL sign  interval_string interval_qualifier
                                                 { $$.Text := $3.Text + ' ' + $4.Text;
                                                   $$.Obj := MakeClass(TSQLSynIntervalLiteral);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynIntervalLiteral do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1818,6 +1841,7 @@ uses
   current_date_value_function : _CURRENT_DATE
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1830,6 +1854,7 @@ uses
                 _CURRENT_TIME
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1839,6 +1864,7 @@ uses
         |       _CURRENT_TIME left_paren time_precision right_paren
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1853,6 +1879,7 @@ uses
                 _CURRENT_TIMESTAMP
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1862,6 +1889,7 @@ uses
         |       _CURRENT_TIMESTAMP left_paren timestamp_precision right_paren
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -1891,6 +1919,7 @@ uses
                                                   if Assigned($1.Obj) then
                                                   begin
                                                     $$.Obj := MakeClass(TSqlSynConstraint);
+                                                    $$.Obj.SNodeType := sntStructural;
                                                     with $$.Obj as TSqlSynConstraint do
                                                     begin
                                                       StructuralType := sstConstraint;
@@ -1908,6 +1937,7 @@ uses
                                                   if Assigned($2.Obj) then
                                                   begin
                                                     $$.Obj := MakeClass(TSqlSynConstraint);
+                                                    $$.Obj.SNodeType := sntStructural;
                                                     with $$.Obj as TSqlSynConstraint do
                                                     begin
                                                       StructuralType := sstConstraint;
@@ -1929,6 +1959,7 @@ uses
                 constraint_check_time
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynConstraintAttributes);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with ($$.Obj as TSqlSynConstraintAttributes) do
                                                   begin
                                                     StructuralType := sstConstraintAttributes;
@@ -1938,6 +1969,7 @@ uses
         |       _DEFERRABLE
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynConstraintAttributes);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with ($$.Obj as TSqlSynConstraintAttributes) do
                                                   begin
                                                     StructuralType := sstConstraintAttributes;
@@ -1947,6 +1979,7 @@ uses
         |       _NOT _DEFERRABLE
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynConstraintAttributes);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with ($$.Obj as TSqlSynConstraintAttributes) do
                                                   begin
                                                     StructuralType := sstConstraintAttributes;
@@ -1974,6 +2007,7 @@ uses
   column_constraint :
 		_NOT _NULL
                                                 { $$.Obj := MakeClass(TSqlSynConstraintDetail);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynConstraintDetail do
                                                   begin
                                                     StructuralType := sstConstraintDetail;
@@ -1993,6 +2027,7 @@ uses
   unique_specification :
                 _UNIQUE
                                                 { $$.Obj := MakeClass(TSqlSynConstraintDetail);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynConstraintDetail do
                                                   begin
                                                     StructuralType := sstConstraintDetail;
@@ -2000,6 +2035,7 @@ uses
                                                   end; }
         |       _PRIMARY _KEY
                                                 { $$.Obj := MakeClass(TSqlSynConstraintDetail);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynConstraintDetail do
                                                   begin
                                                     StructuralType := sstConstraintDetail;
@@ -2042,6 +2078,7 @@ uses
                 table_name reference_column_list_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynReferencesConstraintDetail);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynReferencesConstraintDetail do
                                                   begin
                                                     StructuralType := sstConstraintDetail;
@@ -2079,6 +2116,7 @@ uses
                 column_name
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynList);
+                                                  $$.Obj.SNodeType := sntList;
                                                   ($$.Obj as TSqlSynList).InsertTailChild($1.Obj); }
         |       column_name_list comma column_name
                                                 { $$ := $1;
@@ -2126,6 +2164,7 @@ uses
   update_rule :
                 _ON _UPDATE referential_action
                                                 { $$.Obj := MakeClass(TSqlSynRefAction);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynRefAction do
                                                   begin
                                                     StructuralType := sstRefAction;
@@ -2147,6 +2186,7 @@ uses
   delete_rule :
                 _ON _DELETE referential_action
                                                 { $$.Obj := MakeClass(TSqlSynRefAction);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynRefAction do
                                                   begin
                                                     StructuralType := sstRefAction;
@@ -2171,6 +2211,7 @@ uses
 	|       search_condition _OR boolean_term
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBinaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBinaryOperator do
                                                   begin
                                                     ExprType := setBinaryOr;
@@ -2187,6 +2228,7 @@ uses
 	|       boolean_term _AND boolean_factor
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBinaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBinaryOperator do
                                                   begin
                                                     ExprType := setBinaryAnd;
@@ -2203,6 +2245,7 @@ uses
         |       _NOT boolean_test
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynUnaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynUnaryOperator do
                                                   begin
                                                     ExprType := setUnaryNot;
@@ -2217,6 +2260,7 @@ uses
         |       boolean_primary _IS truth_value
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBinaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBinaryOperator do
                                                   begin
                                                     ExprType := setBinaryTest;
@@ -2228,6 +2272,7 @@ uses
         |       boolean_primary _IS _NOT truth_value
                                                 { $$.Text := '';
                                                   TmpClass := MakeClass(TSqlSynBinaryOperator);
+                                                  TmpClass.SNodeType := sntExpr;
                                                   with TmpClass as TSqlSynBinaryOperator do
                                                   begin
                                                     ExprType := setBinaryTest;
@@ -2237,6 +2282,7 @@ uses
                                                     Right := $4.Obj as TSqlSynExpr;
                                                   end;
                                                   $$.Obj := MakeClass(TSqlSynUnaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynUnaryOperator do
                                                   begin
                                                     ExprType := setUnaryNot;
@@ -2249,7 +2295,7 @@ uses
                 predicate
                                                 { $$ := $1; }
         |       left_paren search_condition right_paren
-                                                { $$ := $2; }
+                                                { $$ := $2; AddParens($$.Obj); }
         ;
 
   predicate :
@@ -2279,6 +2325,7 @@ uses
                 row_value_constructor comp_op row_value_constructor
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynComparisonPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynComparisonPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -2295,13 +2342,14 @@ uses
                 expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlRowValConstructor);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlRowValConstructor do
                                                   begin
                                                     ExprType := setRValConstructor;
                                                     InsertTailChild($1.Obj);
                                                   end; }
         |       left_paren row_value_constructor_list right_paren
-                                                { $$ := $2; }
+                                                { $$ := $2; AddParens($$.Obj); }
         ;
 
   primary_expression :
@@ -2328,7 +2376,7 @@ uses
     |           default_specification
                                                 { $$ := $1; }
     |           left_paren expression right_paren
-                                                { $$ := $2; }
+                                                { $$ := $2; AddParens($$.Obj); }
     ;
 
   postfix_expression:
@@ -2359,6 +2407,7 @@ uses
                                                 { //The operand (Expr) is filled in by postfix_expression.
                                                   $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynIntervalQualifierOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynIntervalQualifierOperator do
                                                   begin
                                                     ExprType := setUnaryPostfixIntervalQualifier;
@@ -2374,6 +2423,7 @@ uses
         plus_sign postfix_expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynUnaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynUnaryOperator do
                                                   begin
                                                     ExprType := setUnaryPlus;
@@ -2383,6 +2433,7 @@ uses
     |   minus_sign postfix_expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynUnaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynUnaryOperator do
                                                   begin
                                                     ExprType := setUnaryMinus;
@@ -2399,6 +2450,7 @@ uses
     |   multiplicative_expression asterisk unary_expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBinaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBinaryOperator do
                                                   begin
                                                     ExprType := setBinaryMul;
@@ -2410,6 +2462,7 @@ uses
     |   multiplicative_expression solidus unary_expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBinaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBinaryOperator do
                                                   begin
                                                     ExprType := setBinaryDiv;
@@ -2427,6 +2480,7 @@ uses
     |   expression plus_sign multiplicative_expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBinaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBinaryOperator do
                                                   begin
                                                     ExprType := setBinaryAdd;
@@ -2438,6 +2492,7 @@ uses
     |   expression minus_sign multiplicative_expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBinaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBinaryOperator do
                                                   begin
                                                     ExprType := setBinarySub;
@@ -2449,6 +2504,7 @@ uses
     |   expression concatenation_operator multiplicative_expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBinaryOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBinaryOperator do
                                                   begin
                                                     ExprType := setBinaryCat;
@@ -2481,7 +2537,7 @@ uses
 
   subquery :
         left_paren query_expression right_paren
-                                                { $$ := $2; }
+                                                { $$ := $2; AddParens($$.Obj); }
         ;
 
   unsigned_value_specification :
@@ -2504,6 +2560,7 @@ uses
 	|	_USER
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -2513,6 +2570,7 @@ uses
 	|	_CURRENT_USER
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -2522,6 +2580,7 @@ uses
 	|	_SESSION_USER
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -2531,6 +2590,7 @@ uses
 	|	_SYSTEM_USER
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -2540,6 +2600,7 @@ uses
 	|   _VALUE
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBuiltin);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBuiltIn do
                                                   begin
                                                     ExprType := setLiteral;
@@ -2552,6 +2613,7 @@ uses
                 parameter_name indicator_parameter_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynParameterSpec);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynParameterSpec do
                                                   begin
                                                     ExprType := setParameter;
@@ -2583,6 +2645,7 @@ uses
                 column_reference
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynIdentWrapper);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynIdentWrapper do
                                                   begin
                                                     ExprType := setIdentWrapper;
@@ -2621,6 +2684,7 @@ uses
                 asterisk
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSetFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynSetFunction do
                                                   begin
                                                     ExprType := setSetFunction;
@@ -2629,6 +2693,7 @@ uses
         |       set_quantifier expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSetFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynSetFunction do
                                                   begin
                                                     ExprType := setSetFunction;
@@ -2639,6 +2704,7 @@ uses
         |       expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSetFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynSetFunction do
                                                   begin
                                                     ExprType := setSetFunction;
@@ -2697,12 +2763,13 @@ uses
 	|	query_expression _UNION all_opt corresponding_spec_opt query_term
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynQueryBinary);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynQueryBinary do
                                                   begin
                                                     ExprType := setQueryUnion;
                                                     InsertTailChild($1.Obj);
                                                     Left := $1.Obj as TSqlSynExpr;
-                                                    All := Boolean($3.Obj);
+                                                    All := Boolean($3.Obj); CorrespondingSpec := $4.Text <> '';
                                                     if Assigned($4.Obj) then
                                                     begin
                                                       InsertTailChild($4.Obj);
@@ -2714,12 +2781,13 @@ uses
 	|	query_expression _EXCEPT all_opt corresponding_spec_opt query_term
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynQueryBinary);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynQueryBinary do
                                                   begin
                                                     ExprType := setQueryExcept;
                                                     InsertTailChild($1.Obj);
                                                     Left := $1.Obj as TSqlSynExpr;
-                                                    All := Boolean($3.Obj);
+                                                    All := Boolean($3.Obj); CorrespondingSpec := $4.Text <> '';
                                                     if Assigned($4.Obj) then
                                                     begin
                                                       InsertTailChild($4.Obj);
@@ -2736,12 +2804,13 @@ uses
 	|	query_term _INTERSECT all_opt corresponding_spec_opt query_primary
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynQueryBinary);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynQueryBinary do
                                                   begin
                                                     ExprType := setQueryIntersect;
                                                     InsertTailChild($1.Obj);
                                                     Left := $1.Obj as TSqlSynExpr;
-                                                    All := Boolean($3.Obj);
+                                                    All := Boolean($3.Obj); CorrespondingSpec := $4.Text <> '';
                                                     if Assigned($4.Obj) then
                                                     begin
                                                       InsertTailChild($4.Obj);
@@ -2797,6 +2866,7 @@ uses
 		asterisk
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSelectList);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSelectList do
                                                   begin
                                                     StructuralType := sstSelectList;
@@ -2810,6 +2880,7 @@ uses
                 select_sublist
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSelectList);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   ($$.Obj as TSqlSynSelectList).StructuralType := sstSelectList;
                                                   $$.Obj.InsertTailChild($1.Obj); }
         |       select_list_opt comma select_sublist
@@ -2829,6 +2900,7 @@ uses
                 expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynDerivedColumn);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynDerivedColumn do
                                                   begin
                                                     StructuralType := sstDerivedColumn;
@@ -2838,6 +2910,7 @@ uses
         |       expression as_clause
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynDerivedColumn);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynDerivedColumn do
                                                   begin
                                                     StructuralType := sstDerivedColumn;
@@ -2863,6 +2936,7 @@ uses
 		having_clause_opt
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynQuerySelect);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynQuerySelect do
                                           begin
                                             ExprType := setQuerySelect;
@@ -2914,6 +2988,7 @@ uses
   from_clause_list :
                 table_reference
                                         { $$.Obj := MakeClass(TSqlSynList);
+                                          $$.Obj.SNodeType := sntList;
                                           $$.Text := '';
                                           $$.Obj.InsertTailChild($1.Obj); }
 
@@ -2963,12 +3038,12 @@ The notation is written out longhand several times, instead;
            shifted it as a bracketed joined_table (see joined_table_as_query). */
         |       left_paren joined_table right_paren correlation_specification
                                         { $$ := $4;
-                                          TmpClass := WrapJoinAsQuery($2.Obj);
+                                          TmpClass := WrapJoinAsQuery($2.Obj); AddParens(TmpClass);
                                           $$.Obj.InsertHeadChild(TmpClass);
                                           ($$.Obj as TSqlSynCorrelation).TableLike := TmpClass as TSqlSynExpr; }
         |       left_paren joined_table right_paren _AS correlation_specification
                                         { $$ := $5;
-                                          TmpClass := WrapJoinAsQuery($2.Obj);
+                                          TmpClass := WrapJoinAsQuery($2.Obj); AddParens(TmpClass);
                                           $$.Obj.InsertHeadChild(TmpClass);
                                           ($$.Obj as TSqlSynCorrelation).TableLike := TmpClass as TSqlSynExpr; }
         ;
@@ -2978,6 +3053,7 @@ The notation is written out longhand several times, instead;
                 table_name
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynIdentWrapper);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynIdentWrapper do
                                           begin
                                             ExprType := setIdentWrapper;
@@ -2990,6 +3066,7 @@ The notation is written out longhand several times, instead;
 		correlation_name derived_column_list_opt
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynCorrelation);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynCorrelation do
                                           begin
                                             ExprType := setCorrelation;
@@ -3034,7 +3111,7 @@ The notation is written out longhand several times, instead;
 	|       qualified_join
                                         { $$ := $1; }
 	|       left_paren joined_table right_paren
-                                        { $$ := $2; }
+                                        { $$ := $2; AddParens($$.Obj); }
         ;
 
   /* SQL-92: a <joined table> used as a query expression / term / primary
@@ -3050,6 +3127,7 @@ The notation is written out longhand several times, instead;
         table_reference _CROSS _JOIN join_right_operand
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3065,6 +3143,7 @@ The notation is written out longhand several times, instead;
                 table_reference _JOIN join_right_operand join_specification
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3079,6 +3158,7 @@ The notation is written out longhand several times, instead;
         |       table_reference _INNER _JOIN join_right_operand join_specification
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3093,6 +3173,7 @@ The notation is written out longhand several times, instead;
         |       table_reference _LEFT outer_opt _JOIN join_right_operand join_specification
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3108,6 +3189,7 @@ The notation is written out longhand several times, instead;
         |       table_reference _RIGHT outer_opt _JOIN join_right_operand join_specification
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3123,6 +3205,7 @@ The notation is written out longhand several times, instead;
         |       table_reference _FULL outer_opt _JOIN join_right_operand join_specification
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3141,6 +3224,7 @@ The notation is written out longhand several times, instead;
         |       table_reference _UNION_JOIN join_right_operand
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3153,6 +3237,7 @@ The notation is written out longhand several times, instead;
         |       table_reference _NATURAL _JOIN join_right_operand
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3166,6 +3251,7 @@ The notation is written out longhand several times, instead;
         |       table_reference _NATURAL _INNER _JOIN join_right_operand
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3179,6 +3265,7 @@ The notation is written out longhand several times, instead;
         |       table_reference _NATURAL _LEFT outer_opt _JOIN join_right_operand
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3193,6 +3280,7 @@ The notation is written out longhand several times, instead;
         |       table_reference _NATURAL _RIGHT outer_opt _JOIN join_right_operand
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3207,6 +3295,7 @@ The notation is written out longhand several times, instead;
         |       table_reference _NATURAL _FULL outer_opt _JOIN join_right_operand
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinBinary);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynJoinBinary do
                                           begin
                                             ExprType := setJoin;
@@ -3230,7 +3319,7 @@ The notation is written out longhand several times, instead;
                 table_factor
                                         { $$ := $1; }
         |       left_paren joined_table right_paren
-                                        { $$ := $2; }
+                                        { $$ := $2; AddParens($$.Obj); }
         ;
 
   outer_opt:
@@ -3251,6 +3340,7 @@ The notation is written out longhand several times, instead;
                 _ON search_condition
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinSpec);
+                                          $$.Obj.SNodeType := sntStructural;
                                           with $$.Obj as TSqlSynJoinSpec do
                                           begin
                                             StructuralType := sstJoinSpec;
@@ -3264,6 +3354,7 @@ The notation is written out longhand several times, instead;
                 _USING left_paren join_column_list right_paren
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynJoinSpec);
+                                          $$.Obj.SNodeType := sntStructural;
                                           with $$.Obj as TSqlSynJoinSpec do
                                           begin
                                             StructuralType := sstJoinSpec;
@@ -3292,6 +3383,7 @@ The notation is written out longhand several times, instead;
                 grouping_column_reference
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynList);
+                                          $$.Obj.SNodeType := sntList;
                                           $$.Obj.InsertTailChild($1.Obj); }
         |       grouping_column_reference_list comma grouping_column_reference
                                         { $$ := $1;
@@ -3330,6 +3422,7 @@ The notation is written out longhand several times, instead;
                 row_value_constructor
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlTableValConstructor);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlTableValConstructor do
                                           begin
                                             ExprType := setTValConstructor;
@@ -3346,6 +3439,7 @@ The notation is written out longhand several times, instead;
   explicit_table : _TABLE table_name
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynExplicitTable);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynExplicitTable do
                                           begin
                                             ExprType := setExplicitTable;
@@ -3362,7 +3456,7 @@ The notation is written out longhand several times, instead;
         ;
 
   corresponding_spec : _CORRESPONDING corresponding_column_list_opt
-                                        { $$ := $2; }
+                                        { $$ := $2; $$.Text := 'CORRESPONDING'; }
         ;
 
   corresponding_column_list_opt :
@@ -3401,6 +3495,7 @@ The notation is written out longhand several times, instead;
 		_NULLIF left_paren expression comma expression right_paren
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynCaseAbbr);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynCaseAbbr do
                                           begin
                                             ExprType := setCaseAbbr;
@@ -3413,6 +3508,7 @@ The notation is written out longhand several times, instead;
 	|	_COALESCE left_paren expression_list right_paren
                                         { $$.Text := '';
                                           $$.Obj := MakeClass(TSqlSynCaseAbbr);
+                                          $$.Obj.SNodeType := sntExpr;
                                           with $$.Obj as TSqlSynCaseAbbr do
                                           begin
                                             ExprType := setCaseAbbr;
@@ -3426,6 +3522,7 @@ The notation is written out longhand several times, instead;
                 expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynList);
+                                                  $$.Obj.SNodeType := sntList;
                                                   ($$.Obj as TSqlSynList).InsertTailChild($1.Obj); }
         |       expression_list comma expression
                                                 { $$ := $1;
@@ -3443,6 +3540,7 @@ The notation is written out longhand several times, instead;
 		_CASE case_operand simple_when_clauses else_clause_opt _END
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSimpleSearchedCase);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynSimpleSearchedCase do
                                                   begin
                                                     ExprType := setSimpleSearchedCase;
@@ -3471,6 +3569,7 @@ The notation is written out longhand several times, instead;
 
   simple_when_clauses :
                 simple_when_clause              { $$.Text := ''; $$.Obj := MakeClass(TSqlSynList);
+                                                                 $$.Obj.SNodeType := sntList;
                                                   $$.Obj.InsertTailChild($1.Obj); }
         |       simple_when_clauses simple_when_clause
                                                 { $$ := $1; $$.Obj.InsertTailChild($2.Obj); }
@@ -3480,6 +3579,7 @@ The notation is written out longhand several times, instead;
                 _WHEN when_operand _THEN result
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSimpleCaseWhen);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSimpleCaseWhen do
                                                   begin
                                                     StructuralType := sstSimpleCaseWhen;
@@ -3509,14 +3609,15 @@ The notation is written out longhand several times, instead;
 		_CASE searched_when_clauses else_clause_opt _END
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSimpleSearchedCase);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynSimpleSearchedCase do
                                                   begin
+                                                    ExprType := setSimpleSearchedCase;
+                                                    SSCaseType := sscetSearched;
+                                                    InsertTailChild($2.Obj);
+                                                    WhenClauses := $2.Obj as TSqlSynList;
                                                     if Assigned($3.Obj) then
                                                     begin
-                                                      ExprType := setSimpleSearchedCase;
-                                                      SSCaseType := sscetSearched;
-                                                      InsertTailChild($2.Obj);
-                                                      WhenClauses := $2.Obj as TSqlSynList;
                                                       InsertTailChild($3.Obj);
                                                       _Else := $3.Obj as TSqlSynExpr;
                                                     end;
@@ -3525,6 +3626,7 @@ The notation is written out longhand several times, instead;
 
   searched_when_clauses :
                 searched_when_clause            { $$.Text := ''; $$.Obj := MakeClass(TSqlSynList);
+                                                                 $$.Obj.SNodeType := sntList;
                                                   $$.Obj.InsertTailChild($1.Obj); }
         |       searched_when_clauses searched_when_clause
                                                 { $$ := $1; $$.Obj.InsertTailChild($2.Obj); }
@@ -3534,6 +3636,7 @@ The notation is written out longhand several times, instead;
                 _WHEN search_condition _THEN result
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSimpleCaseWhen);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSimpleCaseWhen do
                                                   begin
                                                     StructuralType := sstSimpleCaseWhen;
@@ -3548,6 +3651,7 @@ The notation is written out longhand several times, instead;
                 _CAST left_paren cast_operand _AS cast_target right_paren
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCastOperator);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynCastOperator do
                                                   begin
                                                     ExprType := setCast;
@@ -3584,6 +3688,7 @@ The notation is written out longhand several times, instead;
                 /* TODO - check char-ness / bit-ness */
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynBinaryNumericFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynBinaryNumericFunction do
                                                   begin
                                                     ExprType := setNumericFunction;
@@ -3614,17 +3719,20 @@ The notation is written out longhand several times, instead;
                 _FROM start_position for_strlength_opt right_paren
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCharacterFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynCharacterFunction do
                                                   begin
                                                     ExprType := setCharacterFunction;
                                                     FuncType := cfsSubString;
+                                                    //First: the string, Second: start position, Third: length.
                                                     InsertTailChild($3.Obj);
                                                     First := $3.Obj as TSqlSynExpr;
                                                     InsertTailChild($5.Obj);
+                                                    Second := $5.Obj as TSqlSynExpr;
                                                     if Assigned($6.Obj) then
                                                     begin
-                                                      Second := $6.Obj as TSqlSynExpr;
                                                       InsertTailChild($6.Obj);
+                                                      Third := $6.Obj as TSqlSynExpr;
                                                     end;
                                                   end; }
         ;
@@ -3646,6 +3754,7 @@ The notation is written out longhand several times, instead;
                 _UPPER left_paren expression right_paren
                                                 {  $$.Text := '';
                                                    $$.Obj := MakeClass(TSqlSynCharacterFunction);
+                                                   $$.Obj.SNodeType := sntExpr;
                                                    with $$.Obj as TSqlSynCharacterFunction do
                                                    begin
                                                      ExprType := setCharacterFunction;
@@ -3657,6 +3766,7 @@ The notation is written out longhand several times, instead;
         |       _LOWER left_paren expression right_paren
                                                 {  $$.Text := '';
                                                    $$.Obj := MakeClass(TSqlSynCharacterFunction);
+                                                   $$.Obj.SNodeType := sntExpr;
                                                    with $$.Obj as TSqlSynCharacterFunction do
                                                    begin
                                                      ExprType := setCharacterFunction;
@@ -3702,6 +3812,7 @@ The notation is written out longhand several times, instead;
                 trim_source
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCharacterFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynCharacterFunction do
                                                   begin
                                                      ExprType := setCharacterFunction;
@@ -3712,6 +3823,7 @@ The notation is written out longhand several times, instead;
         |       trim_specification _FROM trim_source
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCharacterFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynCharacterFunction do
                                                   begin
                                                      ExprType := setCharacterFunction;
@@ -3724,6 +3836,7 @@ The notation is written out longhand several times, instead;
         |       trim_character _FROM trim_source
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCharacterFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynCharacterFunction do
                                                   begin
                                                      ExprType := setCharacterFunction;
@@ -3736,6 +3849,7 @@ The notation is written out longhand several times, instead;
         |       trim_specification trim_character _FROM trim_source
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCharacterFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynCharacterFunction do
                                                   begin
                                                      ExprType := setCharacterFunction;
@@ -3750,6 +3864,7 @@ The notation is written out longhand several times, instead;
         |       _FROM trim_source
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCharacterFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynCharacterFunction do
                                                   begin
                                                      ExprType := setCharacterFunction;
@@ -3763,6 +3878,7 @@ The notation is written out longhand several times, instead;
                 _LEADING
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynTrimSpecification);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynTrimSpecification do
                                                   begin
                                                     StructuralType := sstTrimSpecification;
@@ -3771,6 +3887,7 @@ The notation is written out longhand several times, instead;
         |       _TRAILING
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynTrimSpecification);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynTrimSpecification do
                                                   begin
                                                     StructuralType := sstTrimSpecification;
@@ -3779,6 +3896,7 @@ The notation is written out longhand several times, instead;
         |       _BOTH
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynTrimSpecification);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynTrimSpecification do
                                                   begin
                                                     StructuralType := sstTrimSpecification;
@@ -3798,6 +3916,7 @@ The notation is written out longhand several times, instead;
                 _EXTRACT left_paren extract_field _FROM extract_source right_paren
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynExtractFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynExtractFunction do
                                                   begin
                                                     ExprType := setNumericFunction;
@@ -3859,6 +3978,7 @@ The notation is written out longhand several times, instead;
                 char_length_specifier left_paren expression right_paren
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynUnaryNumericFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynUnaryNumericFunction do
                                                   begin
                                                     ExprType := setNumericFunction;
@@ -3880,6 +4000,7 @@ The notation is written out longhand several times, instead;
                 _OCTET_LENGTH left_paren expression right_paren
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynUnaryNumericFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynUnaryNumericFunction do
                                                   begin
                                                     ExprType := setNumericFunction;
@@ -3894,6 +4015,7 @@ The notation is written out longhand several times, instead;
                 _BIT_LENGTH left_paren expression right_paren
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynUnaryNumericFunction);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSQLSynUnaryNumericFunction do
                                                   begin
                                                     ExprType := setNumericFunction;
@@ -3907,6 +4029,7 @@ The notation is written out longhand several times, instead;
   null_specification : _NULL
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSpecification);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynSpecification do
                                                   begin
                                                     ExprType := setSpecification;
@@ -3917,6 +4040,7 @@ The notation is written out longhand several times, instead;
   default_specification : _DEFAULT
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSpecification);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynSpecification do
                                                   begin
                                                     ExprType := setSpecification;
@@ -3928,6 +4052,7 @@ The notation is written out longhand several times, instead;
                 expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlRowValConstructor);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlRowValConstructor do
                                                   begin
                                                     ExprType := setRValConstructor;
@@ -3964,6 +4089,7 @@ The notation is written out longhand several times, instead;
 		row_value_constructor _BETWEEN row_value_constructor _AND row_value_constructor
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSyn3VPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSyn3VPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -3979,6 +4105,7 @@ The notation is written out longhand several times, instead;
 	|	row_value_constructor _NOT _BETWEEN row_value_constructor _AND row_value_constructor
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSyn3VPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSyn3VPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -3996,6 +4123,7 @@ The notation is written out longhand several times, instead;
                 row_value_constructor _IN in_predicate_value
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynInPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynInPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -4008,6 +4136,7 @@ The notation is written out longhand several times, instead;
         |        row_value_constructor _NOT _IN in_predicate_value
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynInPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynInPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -4029,6 +4158,7 @@ The notation is written out longhand several times, instead;
   in_value_list :
                 expression comma expression     { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynList);
+                                                  $$.Obj.SNodeType := sntList;
                                                   with $$.Obj as TSqlSynList do
                                                   begin
                                                     InsertTailChild($1.Obj);
@@ -4044,6 +4174,7 @@ The notation is written out longhand several times, instead;
                 row_value_constructor _LIKE pattern like_predicate_escape_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSyn3VPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSyn3VPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -4061,6 +4192,7 @@ The notation is written out longhand several times, instead;
         |       row_value_constructor _NOT _LIKE pattern like_predicate_escape_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSyn3VPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSyn3VPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -4095,6 +4227,7 @@ The notation is written out longhand several times, instead;
                 row_value_constructor _IS _NULL
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSyn1VPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSyn1VPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -4105,6 +4238,7 @@ The notation is written out longhand several times, instead;
         |       row_value_constructor _IS _NOT _NULL
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSyn1VPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSyn1VPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -4117,6 +4251,7 @@ The notation is written out longhand several times, instead;
   quantified_comparison_predicate : row_value_constructor comp_op quantifier table_subquery
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynQuantComparisonPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynQuantComparisonPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -4144,6 +4279,7 @@ The notation is written out longhand several times, instead;
 
   exists_predicate : _EXISTS table_subquery     { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSyn1VPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSyn1VPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -4155,6 +4291,7 @@ The notation is written out longhand several times, instead;
 
   unique_predicate : _UNIQUE table_subquery     { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSyn1VPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSyn1VPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -4167,6 +4304,7 @@ The notation is written out longhand several times, instead;
   match_predicate : row_value_constructor _MATCH unique_opt partial_full_opt table_subquery
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynMatchPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynMatchPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -4194,6 +4332,7 @@ The notation is written out longhand several times, instead;
   overlaps_predicate : row_value_constructor_1 _OVERLAPS row_value_constructor_2
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSyn2VPredicate);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSyn2VPredicate do
                                                   begin
                                                     ExprType := setPredicate;
@@ -4217,6 +4356,7 @@ The notation is written out longhand several times, instead;
                 _TRUE
                                                 { $$.Text := UpperCase(UTF8ToString(Lexer.yytext));
                                                   $$.Obj := MakeClass(TSqlSynTruthValue);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynTruthValue do
                                                   begin
                                                     ExprType := setLiteral;
@@ -4227,21 +4367,23 @@ The notation is written out longhand several times, instead;
         |       _FALSE
                                                 { $$.Text := UpperCase(UTF8ToString(Lexer.yytext));
                                                   $$.Obj := MakeClass(TSqlSynTruthValue);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynTruthValue do
                                                   begin
                                                     ExprType := setLiteral;
                                                     LitType := sltTruthValue;
-                                                    TruthValue := tvtTrue;
+                                                    TruthValue := tvtFalse;
                                                     Text := $$.text;
                                                   end; }
         |       _UNKNOWN
                                                 { $$.Text := UpperCase(UTF8ToString(Lexer.yytext));
                                                   $$.Obj := MakeClass(TSqlSynTruthValue);
+                                                  $$.Obj.SNodeType := sntExpr;
                                                   with $$.Obj as TSqlSynTruthValue do
                                                   begin
                                                     ExprType := setLiteral;
                                                     LitType := sltTruthValue;
-                                                    TruthValue := tvtTrue;
+                                                    TruthValue := tvtUnknown;
                                                     Text := $$.text;
                                                   end; }
         ;
@@ -4263,6 +4405,7 @@ The notation is written out longhand several times, instead;
 		constraint_check_time deferrable_opt
                                         {  $$.Text := '';
                                            $$.Obj := MakeClass(TSqlSynConstraintAttributes);
+                                           $$.Obj.SNodeType := sntStructural;
                                            with ($$.Obj as TSqlSynConstraintAttributes) do
                                            begin
                                              StructuralType := sstConstraintAttributes;
@@ -4272,6 +4415,7 @@ The notation is written out longhand several times, instead;
 	|	_DEFERRABLE constraint_check_time_opt
                                         {  $$.Text := '';
                                            $$.Obj := MakeClass(TSqlSynConstraintAttributes);
+                                           $$.Obj.SNodeType := sntStructural;
                                            with ($$.Obj as TSqlSynConstraintAttributes) do
                                            begin
                                              StructuralType := sstConstraintAttributes;
@@ -4281,6 +4425,7 @@ The notation is written out longhand several times, instead;
 	|	_NOT _DEFERRABLE constraint_check_time_opt
                                         {  $$.Text := '';
                                            $$.Obj := MakeClass(TSqlSynConstraintAttributes);
+                                           $$.Obj.SNodeType := sntStructural;
                                            with ($$.Obj as TSqlSynConstraintAttributes) do
                                            begin
                                              StructuralType := sstConstraintAttributes;
@@ -4347,6 +4492,7 @@ The notation is written out longhand several times, instead;
                                            if $1.Obj <> TSqlSynNode(sidUnspec) then
                                            begin
                                              $$.Obj := MakeClass(TSqlSynConstraintAttributes);
+                                             $$.Obj.SNodeType := sntStructural;
                                              with ($$.Obj as TSqlSynConstraintAttributes) do
                                              begin
                                                StructuralType := sstConstraintAttributes;
@@ -4371,6 +4517,7 @@ The notation is written out longhand several times, instead;
                 unique_specification left_paren unique_column_list right_paren
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynTableConstraint);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynTableConstraint do
                                                   begin
                                                     StructuralType := sstConstraint;
@@ -4391,6 +4538,7 @@ The notation is written out longhand several times, instead;
 		_FOREIGN _KEY left_paren referencing_columns right_paren references_specification
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynTableConstraint);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynTableConstraint do
                                                   begin
                                                     StructuralType := sstConstraint;
@@ -4414,7 +4562,7 @@ The notation is written out longhand several times, instead;
 */
 
   temp_table_decls :
-        /* Empty */                             { $$.Obj := MakeClass(TSqlSynList); $$.Text := ''; }
+        /* Empty */                             { $$.Obj := MakeClass(TSqlSynList); $$.Obj.SNodeType := sntList; $$.Text := ''; }
         |       temp_table_decls temporary_table_declaration
                                                 { $$ := $1;
                                                   $$.Obj.InsertTailChild($2.Obj); }
@@ -4422,7 +4570,7 @@ The notation is written out longhand several times, instead;
 
   module_contents :
                 module_content
-                                                { $$.Obj := MakeClass(TSqlSynList); $$.Text := '';
+                                                { $$.Obj := MakeClass(TSqlSynList); $$.Obj.SNodeType := sntList; $$.Text := '';
                                                   $$.Obj.InsertTailChild($1.Obj); }
         |       module_contents module_content
                                                 { $$ := $1;
@@ -4465,6 +4613,7 @@ The notation is written out longhand several times, instead;
   cursor_specification : query_expression order_by_clause_opt updatability_clause_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynDeclCursor);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynDeclCursor do
                                                   begin
                                                     StructuralType := sstCreateOrDecl;
@@ -4493,6 +4642,7 @@ The notation is written out longhand several times, instead;
   sort_specification_list :
                 sort_specification              { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynList);
+                                                  $$.Obj.SNodeType := sntList;
                                                   with $$.Obj as TSqlSynList do
                                                   begin
                                                     InsertTailChild($1.Obj);
@@ -4508,6 +4658,7 @@ The notation is written out longhand several times, instead;
   sort_specification : sort_key collate_clause_opt ordering_specification_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSortSpecification);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSortSpecification do
                                                   begin
                                                     StructuralType := sstSortSpecification;
@@ -4535,6 +4686,7 @@ The notation is written out longhand several times, instead;
         /* Empty */                             { $$.Text := ''; $$.Obj := nil; }
         |       _FOR _READ _ONLY                { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynUpdatability);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynUpdatability do
                                                   begin
                                                     StructuralType := sstUpdatability;
@@ -4543,6 +4695,7 @@ The notation is written out longhand several times, instead;
         |       _FOR _UPDATE updatability_column_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynUpdatability);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynUpdatability do
                                                   begin
                                                     StructuralType := sstUpdatability;
@@ -4571,6 +4724,7 @@ The notation is written out longhand several times, instead;
         semicolon SQL_procedure_statement semicolon
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynProcedure);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynProcedure do
                                                   begin
                                                     StructuralType := sstProcedure;
@@ -4597,6 +4751,7 @@ The notation is written out longhand several times, instead;
   parameter_declarations :
                 parameter_declaration           { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynList);
+                                                  $$.Obj.SNodeType := sntList;
                                                   with $$.Obj as TSqlSynList do
                                                   begin
                                                     InsertTailChild($1.Obj);
@@ -4613,6 +4768,7 @@ The notation is written out longhand several times, instead;
                 parameter_name data_type
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynParameterDecl);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynParameterDecl do
                                                   begin
                                                     StructuralType := sstParameterDecl;
@@ -4627,6 +4783,7 @@ The notation is written out longhand several times, instead;
   status_parameter :
                 _SQLCODE                        { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynStatusParamDecl);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynStatusParamDecl do
                                                   begin
                                                     StructuralType := sstStatusParamDecl;
@@ -4634,6 +4791,7 @@ The notation is written out longhand several times, instead;
                                                   end; }
         |       _SQLSTATE                       { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynStatusParamDecl);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynStatusParamDecl do
                                                   begin
                                                     StructuralType := sstStatusParamDecl;
@@ -4702,7 +4860,7 @@ The notation is written out longhand several times, instead;
   /* TODO - Handle NIL Schema elements. */
   schema_elements :
         /* Empty */                                     { $$.Text := '';
-                                                          $$.Obj := MakeClass(TSqlSynList); }
+                                                          $$.Obj := MakeClass(TSqlSynList); $$.Obj.SNodeType := sntList; }
         |       schema_elements schema_element          { $$ := $1;
                                                           if Assigned($2.Obj) then //NIL if the element is ignored / not supported.
                                                             with $$.Obj as TSqlSynList do
@@ -4713,6 +4871,7 @@ The notation is written out longhand several times, instead;
 		schema_name
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSchema);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSchema do
                                                   begin
                                                     StructuralType := sstCreateorDecl;
@@ -4723,6 +4882,7 @@ The notation is written out longhand several times, instead;
 	|	_AUTHORIZATION schema_authorization_identifier
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSchema);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSchema do
                                                   begin
                                                     StructuralType := sstCreateorDecl;
@@ -4733,6 +4893,7 @@ The notation is written out longhand several times, instead;
 	|	schema_name _AUTHORIZATION schema_authorization_identifier
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSchema);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSchema do
                                                   begin
                                                     StructuralType := sstCreateorDecl;
@@ -4772,6 +4933,7 @@ The notation is written out longhand several times, instead;
 			default_clause_opt domain_constraint_opt collate_clause_opt
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDomain);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDomain do
                                                           begin
                                                             StructuralType := sstCreateorDecl;
@@ -4819,6 +4981,7 @@ The notation is written out longhand several times, instead;
                 table_commit_opts
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCreateOrDeclTable);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynCreateOrDeclTable do
                                                   begin
                                                     StructuralType := sstCreateOrDecl;
@@ -4855,6 +5018,7 @@ The notation is written out longhand several times, instead;
 			_AS query_expression view_check_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynView);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynView do
                                                   begin
                                                     StructuralType := sstCreateOrDecl;
@@ -4893,6 +5057,7 @@ The notation is written out longhand several times, instead;
 		_GRANT privileges _ON object_name _TO grantee_list grant_option
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynGrantStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynGrantStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -4900,7 +5065,7 @@ The notation is written out longhand several times, instead;
                                                     InsertTailChild($2.Obj);
                                                     Privs := $2.Obj;
                                                     InsertTailChild($4.Obj);
-                                                    ObjectName := $4.Obj as TSqlSynIdent;
+                                                    ObjectName := $4.Obj as TSqlSynIdent; ObjectKind := $4.Text;
                                                     InsertTailChild($6.Obj);
                                                     GranteeList := $6.Obj as TSqlSynList;
                                                     GrantOption := Boolean($7.Obj);
@@ -4910,6 +5075,7 @@ The notation is written out longhand several times, instead;
   grantee_list :
                 grantee                         { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynList);
+                                                  $$.Obj.SNodeType := sntList;
                                                   with $$.Obj as TSqlSynList do
                                                   begin
                                                     InsertTailChild($1.Obj);
@@ -4929,6 +5095,7 @@ The notation is written out longhand several times, instead;
 
   privileges : _ALL _PRIVILEGES
                                                 { $$.Text := ''; $$.Obj := MakeClass(TSqlSynPriv);
+                                                                 $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynPriv do
                                                   begin
                                                     StructuralType := sstPrivilege;
@@ -4940,6 +5107,7 @@ The notation is written out longhand several times, instead;
 
   action_list :
                 action                          { $$.Text := ''; $$.Obj := MakeClass(TSqlSynList);
+                                                                 $$.Obj.SNodeType := sntList;
                                                   with $$.Obj as TSqlSynList do
                                                   begin
                                                     InsertTailChild($1.Obj);
@@ -4954,6 +5122,7 @@ The notation is written out longhand several times, instead;
   action :
 		_SELECT
                                                 { $$.Text := ''; $$.Obj := MakeClass(TSqlSynPriv);
+                                                                 $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynPriv do
                                                   begin
                                                     StructuralType := sstPrivilege;
@@ -4961,6 +5130,7 @@ The notation is written out longhand several times, instead;
                                                   end; }
 	|	_DELETE
                                                 { $$.Text := ''; $$.Obj := MakeClass(TSqlSynPriv);
+                                                                 $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynPriv do
                                                   begin
                                                     StructuralType := sstPrivilege;
@@ -4968,6 +5138,7 @@ The notation is written out longhand several times, instead;
                                                   end; }
 	|	_INSERT privilege_column_list_opt
                                                 { $$.Text := ''; $$.Obj := MakeClass(TSqlSynPriv);
+                                                                 $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynPriv do
                                                   begin
                                                     StructuralType := sstPrivilege;
@@ -4980,6 +5151,7 @@ The notation is written out longhand several times, instead;
                                                   end; }
 	|	_UPDATE privilege_column_list_opt
                                                 { $$.Text := ''; $$.Obj := MakeClass(TSqlSynPriv);
+                                                                 $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynPriv do
                                                   begin
                                                     StructuralType := sstPrivilege;
@@ -4992,6 +5164,7 @@ The notation is written out longhand several times, instead;
                                                   end; }
 	|	_REFERENCES privilege_column_list_opt
                                                 { $$.Text := ''; $$.Obj := MakeClass(TSqlSynPriv);
+                                                                 $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynPriv do
                                                   begin
                                                     StructuralType := sstPrivilege;
@@ -5004,6 +5177,7 @@ The notation is written out longhand several times, instead;
                                                   end; }
 	|	_USAGE
                                                 { $$.Text := ''; $$.Obj := MakeClass(TSqlSynPriv);
+                                                                 $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynPriv do
                                                   begin
                                                     StructuralType := sstPrivilege;
@@ -5021,11 +5195,11 @@ The notation is written out longhand several times, instead;
         ;
 
   object_name :
-		table_opt table_name                    { $$ := $2; }
-	|	_DOMAIN domain_name                     { $$ := $2; }
-	|	_COLLATION collation_name               { $$ := $2; }
-	|	_CHARACTER _SET character_set_name      { $$ := $3; }
-	|	_TRANSLATION translation_name           { $$ := $2; }
+		table_opt table_name                    { $$ := $2; $$.Text := ''; }
+	|	_DOMAIN domain_name                     { $$ := $2; $$.Text := 'DOMAIN'; }
+	|	_COLLATION collation_name               { $$ := $2; $$.Text := 'COLLATION'; }
+	|	_CHARACTER _SET character_set_name      { $$ := $3; $$.Text := 'CHARACTER SET'; }
+	|	_TRANSLATION translation_name           { $$ := $2; $$.Text := 'TRANSLATION'; }
         ;
 
   table_opt :
@@ -5037,6 +5211,7 @@ The notation is written out longhand several times, instead;
         _PUBLIC
                                                         { $$.Text := UTF8ToString(Lexer.yytext);
                                                           $$.Obj := MakeClass(TSQLSynIdent);
+                                                          $$.Obj.SNodeType := sntIdent;
                                                           with $$.Obj as TSQLSynIdent do
                                                             IdentName := $$.Text; }
         | authorization_identifier
@@ -5047,6 +5222,7 @@ The notation is written out longhand several times, instead;
 		_CREATE _ASSERTION constraint_name assertion_check constraint_attributes_opt
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynAssertion);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynAssertion do
                                                           begin
                                                             StructuralType := sstCreateOrDecl;
@@ -5135,6 +5311,7 @@ The notation is written out longhand several times, instead;
                                                           if not IsQualifiedNameText($$.Text) then
                                                             yyerror('Not a valid external collation name: ''' + $$.Text + '''');
                                                           $$.Obj := MakeClass(TSQLSynIdent);
+                                                          $$.Obj.SNodeType := sntIdent;
                                                           with $$.Obj as TSQLSynIdent do
                                                             IdentName := $$.Text; }
         ;
@@ -5236,6 +5413,7 @@ The notation is written out longhand several times, instead;
                                                           if not IsQualifiedNameText($$.Text) then
                                                             yyerror('Not a valid external translation name: ''' + $$.Text + '''');
                                                           $$.Obj := MakeClass(TSQLSynIdent);
+                                                          $$.Obj.SNodeType := sntIdent;
                                                           with $$.Obj as TSQLSynIdent do
                                                             IdentName := $$.Text; }
         ;
@@ -5264,6 +5442,7 @@ The notation is written out longhand several times, instead;
   drop_schema_statement : _DROP _SCHEMA schema_name drop_behaviour
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDropEntity);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDropEntity do
                                                           begin
                                                             StructuralType := sstDrop;
@@ -5292,6 +5471,7 @@ The notation is written out longhand several times, instead;
                                                           else
                                                           begin
                                                             $$.Obj := MakeClass(TSqlSynAlterTable);
+                                                            $$.Obj.SNodeType := sntStructural;
                                                             with $$.Obj as TSqlSynAlterTable do
                                                             begin
                                                               StructuralType := sstAlter;
@@ -5321,6 +5501,7 @@ The notation is written out longhand several times, instead;
                 _ADD column_opt column_definition
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynAlterColDef);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynAlterColDef do
                                                           begin
                                                             StructuralType := sstAlterTableAction;
@@ -5345,6 +5526,7 @@ The notation is written out longhand several times, instead;
                 set_column_default_clause
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynAlterColDef);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynAlterColDef do
                                                           begin
                                                             StructuralType := sstAlterTableAction;
@@ -5355,6 +5537,7 @@ The notation is written out longhand several times, instead;
         |       drop_column_default_clause
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynAlterColDef);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynAlterColDef do
                                                           begin
                                                             StructuralType := sstAlterTableAction;
@@ -5376,6 +5559,7 @@ The notation is written out longhand several times, instead;
                 _DROP column_opt column_name drop_behaviour
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDropTableComponent);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDropTableComponent do
                                                           begin
                                                             StructuralType := sstAlterTableAction;
@@ -5394,6 +5578,7 @@ The notation is written out longhand several times, instead;
                                                           else
                                                           begin
                                                             $$.Obj := MakeClass(TSqlSynAddTableConstraint);
+                                                            $$.Obj.SNodeType := sntStructural;
                                                             with $$.Obj as TSqlSynAddTableConstraint do
                                                             begin
                                                               StructuralType := sstAlterTableAction;
@@ -5409,6 +5594,7 @@ The notation is written out longhand several times, instead;
                 _DROP _CONSTRAINT constraint_name drop_behaviour
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDropTableComponent);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDropTableComponent do
                                                           begin
                                                             StructuralType := sstAlterTableAction;
@@ -5423,6 +5609,7 @@ The notation is written out longhand several times, instead;
                 _DROP _TABLE table_name drop_behaviour
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDropEntity);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDropEntity do
                                                           begin
                                                             StructuralType := sstDrop;
@@ -5437,6 +5624,7 @@ The notation is written out longhand several times, instead;
                 _DROP _VIEW table_name drop_behaviour
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDropEntity);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDropEntity do
                                                           begin
                                                             StructuralType := sstDrop;
@@ -5452,6 +5640,7 @@ The notation is written out longhand several times, instead;
 			_FROM grantee_list drop_behaviour
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynRevokeStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynRevokeStatement do
                                                   begin
                                                     Structuraltype := sstMiscStatement;
@@ -5460,7 +5649,7 @@ The notation is written out longhand several times, instead;
                                                     InsertTailChild($3.obj);
                                                     Privs := $3.Obj;
                                                     InsertTailChild($5.Obj);
-                                                    ObjectName := $5.Obj as TSqlSynIdent;
+                                                    ObjectName := $5.Obj as TSqlSynIdent; ObjectKind := $5.Text;
                                                     InsertTailChild($7.Obj);
                                                     GranteeList := $7.Obj as TSqlSynList;
                                                     Propagation := TSqlSynDropPropagation($8.Obj);
@@ -5483,6 +5672,7 @@ The notation is written out longhand several times, instead;
                                                   else
                                                   begin
                                                     $$.Obj := MakeClass(TSqlSynAlterDomain);
+                                                    $$.Obj.SNodeType := sntStructural;
                                                     with $$.Obj as TSqlSynAlterDomain do
                                                     begin
                                                       StructuralType := sstAlter;
@@ -5506,6 +5696,7 @@ The notation is written out longhand several times, instead;
                 _SET default_clause
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynSetDomainDefaultAction);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynSetDomainDefaultAction do
                                                           begin
                                                             StructuralType := sstAlterDomainAction;
@@ -5519,6 +5710,7 @@ The notation is written out longhand several times, instead;
                 _DROP _DEFAULT
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynAlterDomainAction);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynAlterDomainAction do
                                                           begin
                                                             StructuralType := sstAlterDomainAction;
@@ -5534,6 +5726,7 @@ The notation is written out longhand several times, instead;
                                                           else
                                                           begin
                                                             $$.Obj := MakeClass(TSqlSynAddDomainConstraintAction);
+                                                            $$.Obj.SNodeType := sntStructural;
                                                             with $$.Obj as TSqlSynAddDomainConstraintAction do
                                                             begin
                                                               StructuralType := sstAlterDomainAction;
@@ -5549,6 +5742,7 @@ The notation is written out longhand several times, instead;
                 _DROP _CONSTRAINT constraint_name
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDropDomainConstraint);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDropDomainConstraint do
                                                           begin
                                                             StructuralType := sstAlterDomainAction;
@@ -5562,6 +5756,7 @@ The notation is written out longhand several times, instead;
                 _DROP _DOMAIN domain_name drop_behaviour
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDropEntity);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDropEntity do
                                                           begin
                                                             StructuralType := sstDrop;
@@ -5597,6 +5792,7 @@ The notation is written out longhand several times, instead;
                 _DROP _ASSERTION constraint_name
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDropEntity);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDropEntity do
                                                           begin
                                                             StructuralType := sstDrop;
@@ -5623,6 +5819,7 @@ The notation is written out longhand several times, instead;
   open_statement : _OPEN cursor_name
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDmlCursor);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDmlCursor do
                                                           begin
                                                             StructuralType := sstDmlWithCursor;
@@ -5636,6 +5833,7 @@ The notation is written out longhand several times, instead;
 		_FETCH fetch_orientation_opt cursor_name _INTO fetch_target_list
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDmlCursorFetch);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDmlCursorFetch do
                                                           begin
                                                             StructuralType := sstDmlWithCursor;
@@ -5661,6 +5859,7 @@ The notation is written out longhand several times, instead;
   fetch_orientation :
 		_NEXT                                   { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynFetchOrientation);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynFetchOrientation do
                                                           begin
                                                             StructuralType := sstFetchOrientation;
@@ -5668,6 +5867,7 @@ The notation is written out longhand several times, instead;
                                                           end; }
 	|	_PRIOR                                  { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynFetchOrientation);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynFetchOrientation do
                                                           begin
                                                             StructuralType := sstFetchOrientation;
@@ -5675,6 +5875,7 @@ The notation is written out longhand several times, instead;
                                                           end; }
 	|	_FIRST                                  { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynFetchOrientation);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynFetchOrientation do
                                                           begin
                                                             StructuralType := sstFetchOrientation;
@@ -5682,6 +5883,7 @@ The notation is written out longhand several times, instead;
                                                           end; }
 	|	_LAST                                   { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynFetchOrientation);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynFetchOrientation do
                                                           begin
                                                             StructuralType := sstFetchOrientation;
@@ -5689,6 +5891,7 @@ The notation is written out longhand several times, instead;
                                                           end; }
 	|	_ABSOLUTE simple_value_specification    { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynFetchOrientation);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynFetchOrientation do
                                                           begin
                                                             StructuralType := sstFetchOrientation;
@@ -5698,6 +5901,7 @@ The notation is written out longhand several times, instead;
                                                           end; }
         |       _RELATIVE simple_value_specification    { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynFetchOrientation);
+                                                          $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynFetchOrientation do
                                                           begin
                                                             StructuralType := sstFetchOrientation;
@@ -5715,6 +5919,7 @@ The notation is written out longhand several times, instead;
   fetch_target_list :
                 target_specification                    { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynList);
+                                                          $$.Obj.SNodeType := sntList;
                                                           with $$.Obj as TSqlSynList do
                                                           begin
                                                             InsertTailChild($1.Obj);
@@ -5735,6 +5940,7 @@ The notation is written out longhand several times, instead;
   close_statement :
                 _CLOSE cursor_name                      {  $$.Text := '';
                                                            $$.Obj := MakeClass(TSqlSynDmlCursor);
+                                                           $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDmlCursor do
                                                           begin
                                                             StructuralType := sstDmlWithCursor;
@@ -5749,6 +5955,7 @@ The notation is written out longhand several times, instead;
                 _INTO select_target_list table_expression
                                                 {  $$.Text := '';
                                                    $$.Obj := MakeClass(TSqlSynDmlSelectToTarget);
+                                                   $$.Obj.SNodeType := sntStructural;
                                                    with $$.Obj as TSqlSynDmlSelectToTarget do
                                                    begin
                                                      StructuralType := sstDmlNoCursor;
@@ -5769,6 +5976,7 @@ The notation is written out longhand several times, instead;
   select_target_list :
                 target_specification            { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynList);
+                                                  $$.Obj.SNodeType := sntList;
                                                   with $$.Obj as TSqlSynList do
                                                   begin
                                                     InsertTailChild($1.Obj);
@@ -5794,6 +6002,7 @@ The notation is written out longhand several times, instead;
                 _DELETE _FROM table_name _WHERE _CURRENT _OF cursor_name
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynDmlDeletePositioned);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynDmlDeletePositioned do
                                                   begin
                                                     StructuralType := sstDmlWithCursor;
@@ -5809,6 +6018,7 @@ The notation is written out longhand several times, instead;
                 _DELETE _FROM table_name where_clause_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynDmlDeleteSearched);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynDmlDeleteSearched do
                                                   begin
                                                     StructuralType := sstDmlNoCursor;
@@ -5836,6 +6046,7 @@ The notation is written out longhand several times, instead;
                 left_paren insert_column_list right_paren query_expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynDmlInsert);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynDmlInsert do
                                                   begin
                                                     StructuralType := sstDmlNoCursor;
@@ -5848,6 +6059,7 @@ The notation is written out longhand several times, instead;
         |       query_expression
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynDmlInsert);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynDmlInsert do
                                                   begin
                                                     StructuralType := sstDmlNoCursor;
@@ -5858,6 +6070,7 @@ The notation is written out longhand several times, instead;
         |       _DEFAULT _VALUES
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynDmlInsert);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynDmlInsert do
                                                   begin
                                                     StructuralType := sstDmlNoCursor;
@@ -5873,6 +6086,7 @@ The notation is written out longhand several times, instead;
 		_UPDATE table_name _SET set_clause_list _WHERE _CURRENT _OF cursor_name
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynDmlCursorUpdate);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynDmlCursorUpdate do
                                                   begin
                                                     StructuralType := sstDmlWithCursor;
@@ -5889,6 +6103,7 @@ The notation is written out longhand several times, instead;
   set_clause_list :
                 set_clause                      { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynList);
+                                                  $$.Obj.SNodeType := sntList;
                                                   with $$.Obj as TSqlSynList do
                                                   begin
                                                     InsertTailChild($1.Obj);
@@ -5905,6 +6120,7 @@ The notation is written out longhand several times, instead;
                 object_column equals_operator update_source
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynDmlSetClause);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynDmlSetClause do
                                                   begin
                                                     StructuralType := sstSetClause;
@@ -5927,6 +6143,7 @@ The notation is written out longhand several times, instead;
 		_UPDATE table_name _SET set_clause_list where_clause_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSymDmlUpdateSearched);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSymDmlUpdateSearched do
                                                   begin
                                                     StructuralType := sstDmlNoCursor;
@@ -5954,6 +6171,7 @@ The notation is written out longhand several times, instead;
 		_SET _TRANSACTION transaction_mode_list
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSetTransactionStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSetTransactionStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -5967,6 +6185,7 @@ The notation is written out longhand several times, instead;
   transaction_mode_list :
                 transaction_mode                { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynList);
+                                                  $$.Obj.SNodeType := sntList;
                                                   with $$.Obj as TSqlSynList do
                                                   begin
                                                      InsertTailChild($1.Obj);
@@ -5988,6 +6207,7 @@ The notation is written out longhand several times, instead;
   isolation_level : _ISOLATION _LEVEL level_of_isolation
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TTransactionMode);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TTransactionMode do
                                                   begin
                                                     StructuralType := sstTransactionMode;
@@ -6008,6 +6228,7 @@ The notation is written out longhand several times, instead;
                 _READ _ONLY
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TTransactionMode);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TTransactionMode do
                                                   begin
                                                     StructuralType := sstTransactionMode;
@@ -6017,6 +6238,7 @@ The notation is written out longhand several times, instead;
         |       _READ _WRITE
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TTransactionMode);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TTransactionMode do
                                                   begin
                                                     StructuralType := sstTransactionMode;
@@ -6028,6 +6250,7 @@ The notation is written out longhand several times, instead;
   diagnostics_size : _DIAGNOSTICS _SIZE number_of_conditions
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TTransactionMode);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TTransactionMode do
                                                   begin
                                                     StructuralType := sstTransactionMode;
@@ -6045,6 +6268,7 @@ The notation is written out longhand several times, instead;
                 _SET _CONSTRAINTS constraint_name_list _DEFERRED
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSetConstraintsModeStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSetConstraintsModeStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6060,6 +6284,7 @@ The notation is written out longhand several times, instead;
          |      _SET _CONSTRAINTS constraint_name_list _IMMEDIATE
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSetConstraintsModeStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSetConstraintsModeStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6082,6 +6307,7 @@ The notation is written out longhand several times, instead;
   constraint_name_list_some:
                 constraint_name
                                                 { $$.Text := ''; $$.Obj := MakeClass(TSqlSynList);
+                                                                 $$.Obj.SNodeType := sntList;
                                                   with $$.Obj as TSqlSynList do
                                                   begin
                                                     InsertTailChild($1.Obj);
@@ -6098,6 +6324,7 @@ The notation is written out longhand several times, instead;
                 _COMMIT
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCommitRollbackStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynCommitRollbackStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6107,6 +6334,7 @@ The notation is written out longhand several times, instead;
         |       _COMMIT _WORK
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCommitRollbackStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynCommitRollbackStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6119,6 +6347,7 @@ The notation is written out longhand several times, instead;
                 _ROLLBACK
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCommitRollbackStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynCommitRollbackStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6128,6 +6357,7 @@ The notation is written out longhand several times, instead;
         |       _ROLLBACK _WORK
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynCommitRollbackStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynCommitRollbackStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6156,6 +6386,7 @@ The notation is written out longhand several times, instead;
 		SQL_server_name connection_name_opt user_name_opt
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynConnectStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynConnectStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6176,6 +6407,7 @@ The notation is written out longhand several times, instead;
 	|	_DEFAULT
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynConnectStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynConnectStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6205,6 +6437,7 @@ The notation is written out longhand several times, instead;
   set_connection_statement : _SET _CONNECTION connection_object
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynConnectStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynConnectStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6225,6 +6458,7 @@ The notation is written out longhand several times, instead;
   disconnect_statement : _DISCONNECT disconnect_object
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynDisconnectStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynDisconnectStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6238,7 +6472,9 @@ The notation is written out longhand several times, instead;
                                                       Conns := ssdSpecified;
                                                       InsertTailChild($2.Obj);
                                                       ConnectionName := $2.Obj;
-                                                    end;
+                                                    end
+                                                    else
+                                                      Conns := ssdDefault; //connection_object DEFAULT is NIL.
                                                   end; }
         ;
 
@@ -6264,6 +6500,7 @@ The notation is written out longhand several times, instead;
   set_catalog_statement : _SET _CATALOG value_specification
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSessionSetStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSessionSetStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6282,6 +6519,7 @@ The notation is written out longhand several times, instead;
   set_schema_statement : _SET _SCHEMA value_specification
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSessionSetStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSessionSetStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6295,6 +6533,7 @@ The notation is written out longhand several times, instead;
   set_names_statement : _SET _NAMES value_specification
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSessionSetStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSessionSetStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6308,6 +6547,7 @@ The notation is written out longhand several times, instead;
   set_session_authorization_identifier_statement : _SET _SESSION _AUTHORIZATION value_specification
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynSessionSetStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynSessionSetStatement do
                                                   begin
                                                     StructuralType := sstMiscStatement;
@@ -6364,6 +6604,7 @@ Note that <colon> is written as a literal colon in the ANSI grammar;
   direct_select_statement__multiple_rows : query_expression order_by_clause_opt
                                                         { $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDirectQueryWrapper);
+                                                          $$.Obj.SNodeType := sntExpr;
                                                           with $$.Obj as TSqlSynDirectQueryWrapper do
                                                           begin
                                                             
@@ -6380,7 +6621,7 @@ Note that <colon> is written as a literal colon in the ANSI grammar;
 
   direct_implementation_defined_statement : identifier
                                                         { $$.Text := ''; $$.Obj := nil;
-                                                          yyerror('Unrecognised statement.');
+                                                          yyerror('Unrecognised statement: ' + $1.Text);
                                                           $1.Obj.Free; }
         ;
 
@@ -6400,6 +6641,7 @@ sql_statement :
 sql_script :
                 sql_statement                   { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynList);
+                                                  $$.Obj.SNodeType := sntList;
                                                   if Assigned($1.Obj) then //NIL if the statement is not supported.
                                                     $$.Obj.InsertTailChild($1.Obj); }
     |           sql_script sql_statement        { $$ := $1;
@@ -6416,6 +6658,7 @@ sql_input :
     | direct_SQL_statement                      { //Single statement, semicolon omitted.
                                                   $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynList);
+                                                  $$.Obj.SNodeType := sntList;
                                                   if Assigned($1.Obj) then //NIL if the statement is not supported.
                                                     $$.Obj.InsertTailChild($1.Obj); }
     | module                                    { $$ := $1; }
@@ -6425,12 +6668,13 @@ SQL92Grammar :
 
   sql_input                                     { $$.Text := '';
                                                   $$.Obj := MakeClass(TSqlSynTopLevel);
+                                                  $$.Obj.SNodeType := sntStructural;
                                                   with $$.Obj as TSqlSynTopLevel do
                                                   begin
                                                     StructuralType := sstTopLevel;
                                                     InsertTailChild($1.Obj);
                                                   end;
-                                                  //TODO - connect top level parse to rest of program.
+                                                  ParseResult := $$.Obj;
                                                 }
   ;
 
@@ -6440,11 +6684,16 @@ constructor SQL92GrammarParser.Create;
 begin
   inherited;
   Lexer := SQL92GrammarLexer.Create;
+  ParseTracker := TTracker.Create;
 end;
 
 destructor SQL92GrammarParser.Destroy;
 begin
+  FreeAndNil(ParseResult);
   Lexer.Free;
+  Lexer := nil;
+  ParseTracker.ResetWithoutFree;
+  FreeAndNil(ParseTracker);
   inherited;
 end;
 
@@ -6453,6 +6702,7 @@ var
   Debug: TStringList;
   i: integer;
 begin
+  Inc(yysqlErrs);
   inherited;
   Debug := GetStateDebug(yystate);
   if Assigned(Debug) then
@@ -6477,10 +6727,17 @@ end;
 
 function SQL92GrammarParser.MakeClass(ClassType: TSQLSynNodeClass): TSQLSynNode;
 begin
-  result := ClassType.Create;
+  result := ClassType.CreateWithTracker(ParseTracker);
   result.Line := Lexer.yylineno;
   result.Col := Lexer.yycolno;
   //TODO - State and action as debug?
+end;
+
+procedure SQL92GrammarParser.AddParens(Node: TSqlSynNode);
+begin
+  { An expression in brackets: count them, so TreeAsText can put them back. }
+  with Node as TSqlSynExpr do
+    ParenCount := ParenCount + 1;
 end;
 
 function SQL92GrammarParser.WrapJoinAsQuery(Join: TSqlSynNode): TSqlSynNode;
@@ -6488,15 +6745,19 @@ begin
   { Build SELECT * FROM <Join>, for a joined table used as a query
     (joined_table_as_query, and a bracketed join with a correlation name). }
   result := MakeClass(TSqlSynQuerySelect);
+  result.SNodeType := sntExpr;
   with result as TSqlSynQuerySelect do
   begin
     ExprType := setQuerySelect;
     Quantifier := ssqNone;
+    ImplicitJoinQuery := true;
     SelectList := MakeClass(TSqlSynSelectList) as TSqlSynSelectList;
+    SelectList.SNodeType := sntStructural;
     SelectList.StructuralType := sstSelectList;
     SelectList.Wildcard := true;
     InsertTailChild(SelectList);
     From := MakeClass(TSqlSynList) as TSqlSynList; //Same shape as from_clause_list.
+    From.SNodeType := sntList;
     From.InsertTailChild(Join);
     InsertTailChild(From);
   end;
@@ -6755,6 +7016,33 @@ begin
       exit;
   end;
   result := (PartLen > 0) and (Parts <= 4);
+end;
+
+function Sql92GrammarParser.WrappedParse: integer;
+begin
+  //Only set by the top level action, so clear any result from an earlier
+  //parse (now owned by the caller) before it can be freed by mistake.
+  ParseResult := nil;
+  Assert(not ParseTracker.HasItems);
+  yysqlErrs := 0;
+  try
+    result := yyparse;
+  except
+    on E: Exception do
+    begin
+      yyerror('Unhandled exception in parser (not action func): ' + E.Message);
+      result := -1;
+    end;
+  end;
+  if (yynerrs = 0) and (yysqlErrs = 0) then
+    ParseTracker.ResetWithoutFree
+  else
+  begin
+    if (result = 0) then
+      result := -1; //Accept possible after syntax error.
+    FreeAndNil(ParseResult);
+    ParseTracker.FreeTrackedClassesAndReset;
+  end;
 end;
 
 end.

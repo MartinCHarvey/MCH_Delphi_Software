@@ -87,6 +87,7 @@ type
   protected
     function GetExtraInfoText: string; dynamic;
     procedure TrackerDeregister(Tracker: TTracker);
+    property Tracker: TTracker read FTracker;
   public
     constructor Create;
     constructor CreateWithTracker(Tracker: TTracker);
@@ -397,10 +398,11 @@ end;
 
 destructor TTrackable.DestroySelfOnly(Sender: TTracker);
 begin
-  if Assigned(FTracker) then
+  if Assigned(FTracker) and FLocalTracked then
     FTracker.TrackInstance(self, false);
 {$IFOPT C+}
-  AppGlobalTracker.TrackInstance(self, false);
+  if FGlobalTracked then
+    AppGlobalTracker.TrackInstance(self, false);
 {$ENDIF}
 end;
 
