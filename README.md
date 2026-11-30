@@ -1,7 +1,8 @@
 # MCH_Delphi_Software
 GitHub repo for open sourced MCH Software.
 
-Most recent (2026) development is in Common/MemDB2, an in-memory database engine, now with a C API, Android support and asynchronous checkpoints. See below for details.
+Most recent (2026) development is in Common/MemDB2, an in-memory database engine, now with a C API, Android support and asynchronous checkpoints.
+See below for details. SQL support in progress.
 
 *MemDB (the original) is now legacy code, and will be removed at the start of Dec 2026.*
 
@@ -26,7 +27,9 @@ Files / Folders:
     - If you want to build for Android (running Delphi > XE4), remove "USE_WINDOWS_LOCKS" from project conditional defines, that bugfix is no longer needed.
   - Docs\ folder contains Claude code review for those of you worried about code quality.
   - Upgrade tool (MemDB to MemDB2 format) on the MemDB_Upgrade_Tool branch.
-  - SQL support in progress.
+  - SQL support in progress:
+    - Have a working SQL92 parser (and testapp).
+    - Now working on type resolution and semantics of the language.
 
 - KnowComment: A Delphi client for Instagram (and eventually Twitter too, but needs a few fixes). Needs port to MemDB2 in the next month.
 
@@ -81,6 +84,7 @@ Additional testapps and utility code.
 - CoWTree testapp: Common/CowTree/Test
 - MemDB2 testapp: Common/MemDB2/Test/
 - MemDB2 C API example: Common/MemDB2/C_API/example.c
+- MemDB2 SQL92 parser testapp: /Common/MemDB2/SQL92Grammar/ParserTest
 - MemDB testapp (legacy): Common/MemDB/Test/
 - Lexer testapp: Common/SoftLexer/Test/
 - Streaming system testapp: Common/StreamingSystem/Test/
