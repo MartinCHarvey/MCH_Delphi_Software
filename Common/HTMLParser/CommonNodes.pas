@@ -104,6 +104,7 @@ type
     constructor Create;
     constructor CreateWithTracker(Tracker: TTracker);
     destructor Destroy; override;
+    destructor DestroySelfOnly(Sender: TTracker); override;
     procedure FixupChildContainedPtrs;
     procedure FixupChildContainedPtrsRec;
 
@@ -375,6 +376,22 @@ begin
     C := N;
   end;
   Assert(DlItemIsEmpty(@ContainedListHead));
+  if not DlItemIsEmpty(@self.FSiblingListEntry) then
+  begin
+    Assert(false);
+    DLListRemoveObj(@self.FSiblingListEntry);
+  end;
+  inherited;
+end;
+
+destructor TCommonNode.DestroySelfOnly;
+begin
+  //Arguable whether we need these list removes, but
+  //protects against some intermediate states
+  //(linking to some other tree?) and is safe.
+  DLListRemoveList(@self.FContainedListHead);
+  if not DlItemIsEmpty(@self.FSiblingListEntry) then
+    DLListRemoveObj(@self.FSiblingListEntry);
   inherited;
 end;
 

@@ -34,6 +34,16 @@ uses CommonNodes, SysUtils, Trackables;
   with. i.e. we have enumerated types for "what sort of", when we
   expect class overrides / specialisation may handle that later on. }
 
+
+//Yes, we want RTTI for this unit.
+{$IFOPT M+}
+  {$DEFINE SQLSYN_M_WAS_ON}
+{$ENDIF}
+{$M+}
+
+const
+  NodeTypeSQL = 5;
+
 type
 
 {
@@ -93,9 +103,17 @@ should be rejected:
 
   TSQLSynNode = class(TCommonNode)
   private
-    FNodeType: TSQLSynNodeType;
-    procedure InitNodeType;
+    FSNodeType: TSQLSynNodeType;
+  protected
+    function GetObjectIdx(ClassPropVal: TSqlSynNode): integer;
+    function GetObjectFromIdx(ClassIdx: Integer): TSqlSynNode;
+
+    procedure CopyProperties(Src:TSqlSynNode; CopyPlainProps: boolean; CopyClassProps: boolean);
+    procedure CopyPlainProperties(Src:TSqlSynNode);
+    procedure CloneChildren(Src: TSqlSynNode);
+    procedure CopyClassProperties(Src: TSqlSynNode);
   public
+    function AsText: string; override;
     constructor Create; virtual;
     constructor CreateWithTracker(Tracker: TTracker); virtual;
     destructor Destroy; override;
@@ -116,9 +134,24 @@ should be rejected:
     procedure ValidateAST;
     procedure ValidateSelf; virtual;
 
-    function Clone: TSQLSynNode; virtual; //TODO - Write and override this.
+    // String representation of entire SQL tree below this node.
+    function TreeAsText: string; virtual;
 
-    property NodeType: TSQLSynNodeType read FNodeType;
+    //Make the cloning logic for these classes as automated as possible.
+    //Not virtual, so that calling them on NIL safely returns NIL.
+    //They are polymorphic anyway (via ClassType): override Assign /
+    //DeepAssign instead.
+    function Clone: TSQLSynNode;
+    function DeepClone: TSqlSynNode;
+    //Generally do not need to override these,
+    //TypInfo does the work for ordinal and class properties.
+    //Only override if other non-simple internal state needs
+    //copying at clone time.
+    procedure Assign(Src: TSqlSynNode); virtual;
+    procedure DeepAssign(Src: TSqlSynNode); virtual;
+  published
+    //Set where each node is created (the .y actions).
+    property SNodeType: TSQLSynNodeType read FSNodeType write FSNodeType;
   end;
 
   TSQLSynNodeClass = class of TSQLSynNode;
@@ -127,7 +160,7 @@ should be rejected:
   //Rely on tracking and assertions to make sure this is not misused.
   TSqlSynList = class(TSqlSynNode)
   public
-    //TODO.
+    function TreeAsText: string; override;
   end;
 
   ESQLSynException = class(Exception)
@@ -182,8 +215,14 @@ should be rejected:
 
   TSQLSynExpr = class(TSqlSynNode)
   private
+    FParenCount: integer;
     FExprType: TSqlSynExprType;
   public
+    function ExprText: string; virtual;
+    function TreeAsText: string; override;
+  published
+    //Number of brackets round this expression in the source.
+    property ParenCount: integer read FParenCount write FParenCount;
     property ExprType: TSqlSynExprType read FExprType write FExprType;
   end;
 
@@ -193,6 +232,8 @@ should be rejected:
   private
     FIdent: TSqlSynIdent;
   public
+    function ExprText: string; override;
+  published
     property Ident: TSqlSynIdent read FIdent write FIdent;
   end;
 
@@ -223,6 +264,8 @@ should be rejected:
     FText: string;
     FLitType: TSQLSynLiteralType;
   public
+    function ExprText: string; override;
+  published
     property Text: string read FText write FText;
     property LitType: TSQLSynLiteralType read FLitType write FLitType;
   end;
@@ -241,6 +284,7 @@ should be rejected:
   private
     FIntervalStringType: TSQLSynIntervalStringType;
   public
+  published
     property IntervalStringType: TSQLSynIntervalStringType
       read FIntervalStringType write FIntervalStringType;
   end;
@@ -253,6 +297,8 @@ should be rejected:
     FQualifier: TSQLSynIntervalQualifier;
     FNegated: boolean;
   public
+    function ExprText: string; override;
+  published
     property Negated: boolean read FNegated write FNegated;
     property Interval: TSQLSynIntervalStringLiteral read FInterval write FInterval;
     property Qualifier: TSQLSynIntervalQualifier read FQualifier write FQualifier;
@@ -260,10 +306,15 @@ should be rejected:
 
   TSQLSynIdent = class(TSqlSynNode)
   private
+    FSqlText: string;
     FIdentName: string;
     FWildcard: boolean;
     FLocalName: boolean;
   public
+    function TreeAsText: string; override;
+  published
+    //The name as written: delimited parts keep their quotes.
+    property SqlText: string read FSqlText write FSqlText;
     property IdentName: string read FIdentName write FIdentName;
     property Wildcard: boolean read FWildcard write FWildCard;
     property LocalName: boolean read FLocalName write FLocalName;
@@ -294,6 +345,8 @@ should be rejected:
   private
     FGeneralType: TSQLGeneralType;
   public
+    function TreeAsText: string; override;
+  published
     property GeneralType: TSQLGeneralType read FGeneralType write FGeneralType;
   end;
 
@@ -301,6 +354,8 @@ should be rejected:
   private
     FQualifier: TSQLSynIntervalQualifier;
   public
+    function TreeAsText: string; override;
+  published
     property Qualifier: TSQLSynIntervalQualifier read FQualifier write FQualifier;
   end;
 
@@ -330,6 +385,8 @@ should be rejected:
   private
     FBuiltInType: TSqlSynBuiltinType;
   public
+    function ExprText: string; override;
+  published
     property BuiltInType: TSQLSynBuiltinType read FBuiltInType write FBuiltInType;
   end;
 
@@ -376,6 +433,7 @@ should be rejected:
   private
     FStructuralType: TSQLSynStructuralType;
   public
+  published
     property StructuralType:TSQLSynStructuralType read FStructuralType write FStructuralType;
   end;
 
@@ -383,6 +441,8 @@ should be rejected:
   private
     FStart, FEnd: TSQLSynQualField;
   public
+    function TreeAsText: string; override;
+  published
     property Start: TSQLSynQualField read FStart write FStart;
     property _End: TSQLSynQualField read FEnd write FEnd;
   end;
@@ -392,6 +452,7 @@ should be rejected:
     FName: TSqlSynIdent;
     //TODO - First and last pointers for contained list of stuff?
   public
+  published
     property Name:TSqlSynIdent read FName write FName;
   end;
 
@@ -399,6 +460,8 @@ should be rejected:
   TSqlSynCreateOrDeclTable = class;
 
   TSqlSynTopLevel = class(TSQLSynStructural)
+  public
+    function TreeAsText: string; override;
   end;
 
   TSqlSynModuleAuth = class;
@@ -410,6 +473,8 @@ should be rejected:
     FTempTables: TSqlSynList;
     FContents: TSqlSynList;
   public
+    function TreeAsText: string; override;
+  published
     property Language: TSqlSynIdent read FLanguage write FLanguage;
     property AuthClause: TSqlSynModuleAuth read FAuthClause write FAuthClause;
     property TempTables: TSqlSynList read FTempTables write FTempTables;
@@ -421,6 +486,8 @@ should be rejected:
     FSchema: TSQLSynIdent;
     FAuth: TSQLSynIdent;
   public
+    function TreeAsText: string; override;
+  published
     property Schema: TSQLSynIdent read FSchema write FSchema;
     property Auth: TSQLSynIdent read FAuth write FAuth;
   end;
@@ -438,6 +505,7 @@ should be rejected:
   private
     FType: TSQlSynCreateOrDeclType;
   public
+  published
     property CreateOrDeclType: TSQlSynCreateOrDeclType read FType write FType;
   end;
 
@@ -458,10 +526,15 @@ should be rejected:
 
   TSqlSynCreateOrDeclTable = class(TSQLSynCreateOrDecl)
   private
+    FDeclared: boolean;
     FTempOpts: TSqlSynCreateOrDeclTableOpts;
     FElementList: TSqlSynList;
     FRowCommitAction: TSqlSynRowCommitAction;
   public
+    function TreeAsText: string; override;
+  published
+    //DECLARE LOCAL TEMPORARY TABLE (in a module) rather than CREATE.
+    property Declared: boolean read FDeclared write FDeclared;
     property TempOpts: TSqlSynCreateOrDeclTableOpts read FTempOpts write FTempOpts;
     property ElementList: TSqlSynList read FElementList write FElementList;
     property RowCommitAction: TSqlSynRowCommitAction
@@ -474,6 +547,8 @@ should be rejected:
     FDefault: TSqlSynLiteral;
     FConstraints: TSqlSynList;
   public
+    function TreeAsText: string; override;
+  published
     property Datatype: TSqlSynNode read FDataType write FDataType;
     property _Default: TSqlSynLiteral read FDefault write FDefault;
     property Constraints: TSqlSynList read FConstraints write FConstraints;
@@ -495,6 +570,8 @@ should be rejected:
     FDetail: TSqlSynConstraintDetail;
     FAttributes: TSqlSynConstraintAttributes;
   public
+    function TreeAsText: string; override;
+  published
     property ConstraintType: TSqlSynConstraintType read FConstraintType write FConstraintType;
     property Detail: TSqlSynConstraintDetail read FDetail write FDetail;
     property Attributes: TSqlSynConstraintAttributes read FAttributes write FAttributes;
@@ -504,6 +581,8 @@ should be rejected:
   private
     FColumns: TSqlSynList;
   public
+    function TreeAsText: string; override;
+  published
     property Columns: TSqlSynList read FColumns write FColumns;
   end;
 
@@ -519,6 +598,8 @@ should be rejected:
   private
     FDetailType: TSqlSynConstraintDetailType;
   public
+    function TreeAsText: string; override;
+  published
     property DetailType: TSqlSynConstraintDetailType read FDetailType write FDetailType;
   end;
 
@@ -538,6 +619,8 @@ should be rejected:
     FMatchType: TSqlSynMatchType;
     FRefAction: TSqlSynRefAction;
   public
+    function TreeAsText: string; override;
+  published
     property MatchType: TSqlSynMatchType read FMatchType write FMatchType;
     property ReferencesTable: TSqlSynIdent read FReferencesTable write FReferencesTable;
     property ReferencesColumns: TSqlSynList read FReferencesColumns write FReferencesColumns;
@@ -561,6 +644,8 @@ should be rejected:
     FDeferrable: TSqlSynDeferrable;
     FInitDeferred: TSqlSynInitDeferred;
   public
+    function TreeAsText: string; override;
+  published
     property Deferrable: TSqlSynDeferrable read FDeferrable write FDeferrable;
     property InitDeferred: TSqlSynInitDeferred read FInitDeferred write FInitDeferred;
   end;
@@ -577,6 +662,8 @@ should be rejected:
     FUpdateAction: TSqlSynRefDoAction;
     FDeleteAction: TSqlSynRefDoAction;
   public
+    function TreeAsText: string; override;
+  published
     procedure MergeWith(Other: TSqlSynRefAction);
     property UpdateAction: TSqlSynRefDoAction read FUpdateAction write FUpdateAction;
     property DeleteAction: TSqlSynRefDoAction read FDeleteAction write FDeleteAction;
@@ -586,6 +673,8 @@ should be rejected:
   private
     FExpr: TSqlSynExpr;
   public
+    function ExprText: string; override;
+  published
     property Expr: TSqlSynExpr read FExpr write FExpr;
   end;
 
@@ -595,6 +684,8 @@ should be rejected:
   private
     FQualifier: TSQLSynIntervalQualifier;
   public
+    function ExprText: string; override;
+  published
     property Qualifier: TSQLSynIntervalQualifier read FQualifier write FQualifier;
   end;
 
@@ -604,6 +695,8 @@ should be rejected:
   private
     FCastType: TSqlSynNode;
   public
+    function ExprText: string; override;
+  published
     property CastType: TSqlSynNode read FCastType write FCastType;
   end;
 
@@ -612,6 +705,8 @@ should be rejected:
     FLeft: TSqlSynExpr;
     FRight: TSqlSynExpr;
   public
+    function ExprText: string; override;
+  published
     property Left: TSqlSynExpr read FLeft write FLeft;
     property Right: TSqlSynExpr read FRight write FRight;
   end;
@@ -627,11 +722,15 @@ should be rejected:
 
 
   TSqlRowValConstructor = class(TSqlSynExpr)
-    //TODO.
+    //Nothing required here at the moment.
+  public
+    function ExprText: string; override;
   end;
 
   TSqlTableValConstructor = class(TSqlSynExpr)
-    //TODO.
+    //Nothing required here at the moment.
+  public
+    function ExprText: string; override;
   end;
 
   TSqlSynParameterSpec = class(TSqlSynExpr)
@@ -639,6 +738,8 @@ should be rejected:
     FParamName: TSqlSynIdent;
     FIndicator: TSqlSynIdent;
   public
+    function ExprText: string; override;
+  published
     property ParamName: TSqlSynIdent read FParamName write FParamName;
     property Indicator: TSqlSynIdent read FIndicator write FIndicator;
   end;
@@ -663,6 +764,8 @@ should be rejected:
     FQuantifier: TSqlSynSetFunctionQuantifier;
     FExpr: TSqlSynExpr;
   public
+    function ExprText: string; override;
+  published
     property SetFunctionType: TSqlSynSetFunctionType read FSetFunctionType write FSetFunctionType;
     property Quantifier: TSqlSynSetFunctionQuantifier read FQuantifier write FQuantifier;
     property Expr: TSqlSynExpr read FExpr write FExpr;
@@ -670,11 +773,16 @@ should be rejected:
 
   TSqlSynQueryBinary = class(TSqlSynExpr)
   private
+    FCorrespondingSpec: boolean;
     FAll: boolean;
     FLeft: TSqlSynExpr; //TODO - Diff class type for query exprs?
     FRight: TSqlSynExpr;
     FCorresponding: TSqlSynList;
   public
+    function ExprText: string; override;
+  published
+    //CORRESPONDING given (Corresponding holds the BY list, if any).
+    property CorrespondingSpec: boolean read FCorrespondingSpec write FCorrespondingSpec;
     property Left: TSqlSynExpr read FLeft write FLeft;
     property Right: TSqlSynExpr read FRight write FRight;
     property All: boolean read FAll write FAll;
@@ -685,11 +793,14 @@ should be rejected:
   private
     FWildcard: boolean;
   public
+    function TreeAsText: string; override;
+  published
       property Wildcard: boolean read FWildcard write FWildcard;
   end;
 
   TSqlSynQuerySelect = class(TSqlSynExpr)
   private
+    FImplicitJoinQuery: boolean;
     FQuantifier: TSqlSynSetFunctionQuantifier;
     FSelectList: TSqlSynSelectList;
     //TODO - Class types for these??
@@ -698,6 +809,12 @@ should be rejected:
     FGroupBy: TSqlSynList;
     FHaving: TSqlSynExpr;
   public
+    function SelectHeadSql: string;
+    function TableExprSql: string;
+    function ExprText: string; override;
+  published
+    //Built for a bare joined table used as a query (SELECT * FROM <join>).
+    property ImplicitJoinQuery: boolean read FImplicitJoinQuery write FImplicitJoinQuery;
     property Quantifier: TSqlSynSetFunctionQuantifier read FQuantifier write FQuantifier;
     property SelectList: TSqlSynSelectList read FSelectList write FSelectList;
     property From: TSqlSynList read FFrom write FFrom;
@@ -711,6 +828,8 @@ should be rejected:
     FQuery: TSqlSynExpr;
     FOrderBy: TSqlSynList;
   public
+    function ExprText: string; override;
+  published
     property Query: TSqlSynExpr read FQuery write FQuery;
     property OrderBy: TSqlSynList read FOrderBy write FOrderBy;
   end;
@@ -720,6 +839,8 @@ should be rejected:
     FExpr: TSqlSynExpr;
     FAsClause: TSqlSynIdent;
   public
+    function TreeAsText: string; override;
+  published
     property Expr: TSqlSynExpr read FExpr write FExpr;
     property AsClause: TSqlSynIdent read FAsClause write FAsClause;
   end;
@@ -730,6 +851,8 @@ should be rejected:
     FCorrelationName: TSqlSynIdent;
     FColumns: TSqlSynList;
   public
+    function ExprText: string; override;
+  published
     property TableLike: TSqlSynExpr read FTableLike write FTableLike;
     property CorrelationName: TSqlSynIdent read FCorrelationName write FCorrelationName;
     property Columns: TSqlSynList read FColumns write FColumns;
@@ -754,6 +877,8 @@ should be rejected:
     FJoinCondition: TSqlSynExpr;
     FColList: TSqlSynList;
   public
+    function TreeAsText: string; override;
+  published
     property SpecType: TSqlSynJoinSpecType read FSpecType write FSpecType;
     property JoinCondition: TSqlSynExpr read FJoinCondition write FJoinCondition;
     property ColList: TSqlSynList read FColList write FColList;
@@ -768,6 +893,8 @@ should be rejected:
     FRight: TSqlSynExpr;
     FSpec: TSqlSynJoinSpec;
   public
+    function ExprText: string; override;
+  published
     property Left: TSqlSynExpr read FLeft write FLeft;
     property Right: TSqlSynExpr read FRight write FRight;
     property JoinType: TSqlSynJoinType read FJoinType write FJoinType;
@@ -780,6 +907,8 @@ should be rejected:
   private
     FTableName: TSqlSynIdent;
   public
+    function ExprText: string; override;
+  published
     property TableName: TSqlSynIdent read FTableName write FTableName;
   end;
 
@@ -793,6 +922,8 @@ should be rejected:
     FFirstExpr, FLastExpr: TSqlSynExpr;
     FList: TSqlSynList;
   public
+    function ExprText: string; override;
+  published
     property CaseType: TSqlSynCaseAbbrType read FCaseType write FCaseType;
     property FirstExpr: TSqlSynExpr read FFirstExpr write FFirstExpr;
     property LastExpr: TSqlSynExpr read FLastExpr write FLastExpr;
@@ -811,6 +942,8 @@ should be rejected:
     FWhenClauses: TSqlSynList;
     F_Else: TSqlSynExpr;
   public
+    function ExprText: string; override;
+  published
     property SSCaseType: TSqlSynSimpleSearchedCaseType read FSSCaseType write FSSCaseType;
     property Operand: TSqlSynExpr read FOperand write FOperand;
     property WhenClauses: TSqlSynList read FWhenClauses write FWhenClauses;
@@ -822,6 +955,8 @@ should be rejected:
     FComparatorOrSearched: TSqlSynExpr;
     F_When: TSqlSynExpr;
   public
+    function TreeAsText: string; override;
+  published
     property ComparatorOrSearched: TSqlSynExpr
       read FComparatorOrSearched write FComparatorOrSearched;
     property _When: TSqlSynExpr read F_When write F_When;
@@ -846,6 +981,8 @@ should be rejected:
     FLengthSubtype: TSqlSynLengthFuncSubtype;
     FExpr: TSqlSynExpr;
   public
+    function ExprText: string; override;
+  published
     property Expr: TSqlSynExpr read FExpr write FExpr;
     property FuncType: TSqlSynNumericFunctionType read FFuncType write FFuncType;
     property LengthSubtype: TSqlSynLengthFuncSubtype read FLengthSubtype write FLengthSubtype;
@@ -855,6 +992,8 @@ should be rejected:
   private
     FExtractField: TSQLSynQualField;
   public
+    function ExprText: string; override;
+  published
     property ExtractField: TSQLSynQualField read FExtractField write FExtractField;
   end;
 
@@ -862,6 +1001,8 @@ should be rejected:
   private
     FSecondExpr: TSqlSynExpr;
   public
+    function ExprText: string; override;
+  published
     property SecondExpr: TSqlSynExpr read FSecondExpr write FSecondExpr;
   end;
 
@@ -885,6 +1026,8 @@ should be rejected:
     FFirst: TSqlSynNode;
     FSecond, FThird: TSqlSynExpr;
   public
+    function ExprText: string; override;
+  published
     property FuncType: TSqlSynCharFuncType read FFuncType write FFuncType;
     property FoldType: TSqlSynFoldType read FFoldType write FFoldType;
     property First: TSqlSynNode read FFirst write FFirst;
@@ -901,6 +1044,8 @@ should be rejected:
   private
     FSpecType: TSqlSynSpecificationType;
   public
+    function ExprText: string; override;
+  published
     property SpecType: TSqlSynSpecificationType read FSpecType write FSpecType;
   end;
 
@@ -914,6 +1059,8 @@ should be rejected:
   private
     FSpecType: TSqlSynTrimType;
   public
+    function TreeAsText: string; override;
+  published
     property SpecType: TSqlSynTrimType read FSpecType write FSpecType;
   end;
 
@@ -939,6 +1086,7 @@ should be rejected:
   private
     FPredicateType: TSqlSynPredicateType;
   public
+  published
     property PredicateType: TSqlSynPredicateType read FPredicateType write FPredicateType;
   end;
 
@@ -946,6 +1094,8 @@ should be rejected:
   private
     FExpr: TSqlSynExpr;
   public
+    function ExprText: string; override;
+  published
     property Expr: TSqlSynExpr read FExpr write FExpr;
   end;
 
@@ -953,6 +1103,8 @@ should be rejected:
   private
     FInList: TSqlSynNode; //Can be value list or query expr.
   public
+    function ExprText: string; override;
+  published
     property InList: TSqlSynNode read FInList write FInList;
   end;
 
@@ -961,6 +1113,8 @@ should be rejected:
     FLeft: TSqlSynExpr;
     FRight: TSqlSynExpr;
   public
+    function ExprText: string; override;
+  published
     property Left: TSqlSynExpr read FLeft write FLeft;
     property Right: TSqlsynExpr read FRight write FRight;
   end;
@@ -969,6 +1123,8 @@ should be rejected:
   private
     FCompOp: TSqlSynCompOp;
   public
+    function ExprText: string; override;
+  published
     property CompOp: TSqlSynCompOp read FCompOp write FCompOp;
   end;
 
@@ -981,6 +1137,8 @@ should be rejected:
   private
     FQuantifier: TSqlQuantifierType;
   public
+    function ExprText: string; override;
+  published
     property Quantifier: TSqlQuantifierType read FQuantifier write FQuantifier;
   end;
 
@@ -995,6 +1153,8 @@ should be rejected:
     FUniqueOpt: TSqlSynUniqueOpt;
     FPartialOpt: TSqlSynPartialOpt;
   public
+    function ExprText: string; override;
+  published
     property UniqueOpt: TSqlSynUniqueOpt read FUniqueOpt write FUniqueOpt;
     property PartialOpt: TSqlSynpartialOpt read FPartialOpt write FPartialOpt;
   end;
@@ -1005,6 +1165,8 @@ should be rejected:
     FMiddle: TSqlSynExpr;
     FRight: TSqlSynExpr;
   public
+    function ExprText: string; override;
+  published
     property Left: TSqlSynExpr read FLeft write FLeft;
     property Middle: TSqlSynExpr read FMiddle write FMiddle;
     property Right: TSqlsynExpr read FRight write FRight;
@@ -1017,6 +1179,7 @@ should be rejected:
     FM2: TSqlSynExpr;
     FRight: TSqlSynExpr;
   public
+  published
     property Left: TSqlSynExpr read FLeft write FLeft;
     property M1: TSqlSynExpr read FM1 write FM1;
     property M2: TSqlSynExpr read FM2 write FM2;
@@ -1032,6 +1195,8 @@ should be rejected:
   private
     FTruthValue: TSqlSynTruthValueType;
   public
+    function ExprText: string; override;
+  published
     property TruthValue: TSqlSynTruthValueType read FTruthValue write FTruthValue;
   end;
 
@@ -1046,6 +1211,8 @@ should be rejected:
     FOrderBy: TSqlSynList;
     FUpdatability: TSqlSynUpdatability;
   public
+    function TreeAsText: string; override;
+  published
     property Insensitive: boolean read FInsensitive write FInsensitive;
     property Scroll: boolean read FScroll write FScroll;
     property Query: TSqlSynExpr read FQuery write FQuery;
@@ -1063,6 +1230,8 @@ should be rejected:
     FSortKey: TSqlSynNode;
     FOrderingSpecType: TSqlSynOrderingSpecType;
   public
+    function TreeAsText: string; override;
+  published
     property SortKey: TSqlSynNode read FSortKey write FSortKey;
     property OrderingSpecType: TSqlSynOrderingSpecType
       read FOrderingSpecType write FOrderingSpecType;
@@ -1073,6 +1242,8 @@ should be rejected:
     FColumns: TSqlSynList;
     FForUpdate: boolean;
   public
+    function TreeAsText: string; override;
+  published
     property Columns: TSqlSynList read FColumns write FColumns;
     property ForUpdate: boolean read FForUpdate write FForUpdate;
   end;
@@ -1082,6 +1253,8 @@ should be rejected:
     FParamDecls: TSqlSynList;
     FStatement: TSQLSynStructural;
   public
+    function TreeAsText: string; override;
+  published
     property ParamDecls: TSqlSynList read FParamDecls write FParamDecls;
     property Statement: TSQLSynStructural read FStatement write FStatement;
   end;
@@ -1091,6 +1264,8 @@ should be rejected:
   private
     FDataType: TSqlSynType;
   public
+    function TreeAsText: string; override;
+  published
     property DataType: TSqlSynType read FDataType write FDataType;
   end;
 
@@ -1099,6 +1274,8 @@ should be rejected:
     FSqlCode: boolean;
     FSqlState: boolean;
   public
+    function TreeAsText: string; override;
+  published
     property SqlCode: boolean read FSQlCode write FSqlCode;
     property SqlState: boolean read FSQLState write FSqlState;
   end;
@@ -1108,6 +1285,8 @@ should be rejected:
     FAuthorization: TSQLSynIdent;
     FElements: TSqlSynList;
   public
+    function TreeAsText: string; override;
+  published
     property Authorization: TSQLSynIdent read FAuthorization write FAuthorization;
     property Elements: TSqlSynList read FElements write FElements;
   end;
@@ -1118,6 +1297,8 @@ should be rejected:
     F_Default: TSQLSynLiteral;
     FConstraint: TSqlSynConstraint;
   public
+    function TreeAsText: string; override;
+  published
     property DataType: TSQLSynType read FDataType write FDataType;
     property _Default: TSQLSynLiteral read F_Default write F_Default;
     property Constraint: TSqlSynConstraint read FConstraint write FConstraint; //TODO - Allowable constraints?
@@ -1136,6 +1317,8 @@ should be rejected:
     FQueryExpr: TSqlSynExpr;
     FViewCheck: TSqlSynViewCheckOption;
   public
+    function TreeAsText: string; override;
+  published
     property ColumnList: TSqlSynList read FColumnList write FColumnList;
     property QueryExpr: TSqlSynExpr read FQueryExpr write FQueryExpr;
     property ViewCheck: TSqlSynViewCheckOption read FViewcheck write FViewCheck;
@@ -1158,16 +1341,23 @@ should be rejected:
   private
     FMiscStatementType: TSqlSynMiscStatementType;
   public
+  published
     property MiscStatementType: TSqlSynMiscStatementType read FMiscStatementType write FMiscStatementType;
   end;
 
   TSqlSynGrantStatement = class(TSqlSynMiscStatement)
   private
+    FObjectKind: string;
     FPrivs: TSqlSynNode;
     FObjectName: TSqlSynIdent;
     FGranteeList: TSqlSynList;
     FGrantOption: boolean;
   public
+    function ObjectSql: string;
+    function TreeAsText: string; override;
+  published
+    //Object type keyword before ObjectName: empty for a table, DOMAIN etc.
+    property ObjectKind: string read FObjectKind write FObjectKind;
     property Privs: TSqlSynNode read FPrivs write FPrivs;
     property ObjectName: TSqlSynIdent read FObjectName write FObjectName;
     property GranteeList: TSqlSynList read FGranteeList write FGranteeList;
@@ -1190,6 +1380,8 @@ should be rejected:
     FPriv: TSqlSynPrivType;
     FColList: TSqlSynList;
   public
+    function TreeAsText: string; override;
+  published
     property Priv: TSqlSynPrivType read FPriv write FPriv;
     property ColumnList: TSqlSynList read FColList write FColList;
   end;
@@ -1199,6 +1391,8 @@ should be rejected:
     FSearchCondition: TSqlSynExpr;
     FAttributes: TSqlSynConstraintAttributes;
   public
+    function TreeAsText: string; override;
+  published
     property SearchCondition: TSqlSynExpr read FSearchCondition write FSearchCondition;
     property Attributes: TSqlSynConstraintAttributes read FAttributes write FAttributes;
   end;
@@ -1207,6 +1401,7 @@ should be rejected:
   private
     FType: TSQlSynCreateOrDeclType;
   public
+  published
     property AlterType: TSQlSynCreateOrDeclType read FType write FType;
   end;
 
@@ -1218,6 +1413,7 @@ should be rejected:
   private
     FType: TSQlSynCreateOrDeclType;
   public
+  published
     property DropType: TSQlSynCreateOrDeclType read FType write FType;
   end;
 
@@ -1225,6 +1421,8 @@ should be rejected:
   private
     FPropagation: TSqlSynDropPropagation;
   public
+    function TreeAsText: string; override;
+  published
     property Propagation: TSqlSynDropPropagation read FPropagation write FPropagation;
   end;
 
@@ -1234,6 +1432,8 @@ should be rejected:
   private
     FAction: TSqlSynAlterTableAction;
   public
+    function TreeAsText: string; override;
+  published
     property Action: TSqlSynAlterTableAction read FAction write FAction;
   end;
 
@@ -1249,6 +1449,7 @@ should be rejected:
   private
     FActionType: TSqlSynAlterTableActionType;
   public
+  published
     property ActionType: TSqlSynAlterTableActionType
       read FActionType write FActionType;
   end;
@@ -1259,6 +1460,8 @@ should be rejected:
     FColDef: TSqlSynColDef;
     FDefaultClause: TSqlSynExpr;
   public
+    function TreeAsText: string; override;
+  published
     procedure PropagateNameUp;
     property ColName: TSqlSynIdent read FColname write FColName;
     property ColDef: TSqlSynColDef read FColDef write FColDef;
@@ -1270,6 +1473,8 @@ should be rejected:
     FName: TSqlSynIdent;
     FPropagation: TSqlSynDropPropagation;
   public
+    function TreeAsText: string; override;
+  published
     property Name: TSqlSynIdent read Fname write FName;
     property Propagation: TSqlSynDropPropagation read FPropagation write FPropagation;
   end;
@@ -1279,6 +1484,8 @@ should be rejected:
     FName: TSqlSynIdent;
     FConstraint: TSqlSynConstraint;
   public
+    function TreeAsText: string; override;
+  published
     procedure PropagateNameUp;
     property Name: TSqlSynIdent read FName write FName;
     property Constraint: TSqlSynConstraint read FConstraint write FConstraint;
@@ -1288,6 +1495,8 @@ should be rejected:
   private
     FPropagation: TSqlSynDropPropagation;
   public
+    function TreeAsText: string; override;
+  published
     property Propagation: TSqlSynDropPropagation read FPropagation write FPropagation;
   end;
 
@@ -1297,6 +1506,8 @@ should be rejected:
   private
     FAction: TSqlSynAlterDomainAction;
   public
+    function TreeAsText: string; override;
+  published
     property Action: TSqlSynAlterDomainAction read FAction write FAction;
   end;
 
@@ -1310,6 +1521,8 @@ should be rejected:
   private
     FActionType: TSqlSynAlterDomainActionType;
   public
+    function TreeAsText: string; override;
+  published
     property ActionType: TSqlSynAlterDomainActionType
       read FActionType write FActionType;
   end;
@@ -1318,6 +1531,8 @@ should be rejected:
   private
     FDefaultClause: TSqlSynExpr;
   public
+    function TreeAsText: string; override;
+  published
     property DefaultClause: TSQLSynExpr read FDefaultClause write FDefaultClause;
   end;
 
@@ -1326,7 +1541,9 @@ should be rejected:
     FName: TSqlSynIdent;
     FConstraint: TSqlSynConstraint;
   public
+    function TreeAsText: string; override;
     procedure PropagateNameUp;
+  published
     property Name: TSqlSynIdent read FName write FName;
     property Constraint: TSqlSynConstraint read FConstraint write FConstraint;
   end;
@@ -1335,6 +1552,8 @@ should be rejected:
   private
     FName: TSqlSynIdent;
   public
+    function TreeAsText: string; override;
+  published
     property Name: TSqlSynIdent read Fname write FName;
   end;
 
@@ -1351,6 +1570,8 @@ should be rejected:
     FDmlCursorType: TSqlSynDmlCursorType;
     FCursorName: TSqlSynIdent;
   public
+    function TreeAsText: string; override;
+  published
     property DmlCursorType: TSqlSynDmlCursorType read FDmlCursorType write FDmlCursorType;
     property CursorName: TSqlSynIdent read FCursorName write FCursorName;
   end;
@@ -1362,6 +1583,8 @@ should be rejected:
     FOrientation: TSqlSynFetchOrientation;
     FFetchTarget: TSqlSynList;
   public
+    function TreeAsText: string; override;
+  published
     property Orientation: TSqlSynFetchOrientation read FOrientation write FOrientation;
     property FetchTarget: TSqlSynList read FFetchTarget write FFetchTarget;
   end;
@@ -1380,6 +1603,8 @@ should be rejected:
     FFetchOrientDir: TSqlSynFetchOrientDir;
     FValSpec: TSqlSynNode;
   public
+    function TreeAsText: string; override;
+  published
     property FetchOrientDir: TSqlSynFetchOrientDir read FFetchOrientDir write FFetchOrientDir;
     property ValSpec: TSqlSynNode read FValSpec write FValSpec;
   end;
@@ -1395,6 +1620,7 @@ should be rejected:
   private
     FDmlNoCursorType: TSqlSynDmlNoCursorType;
   public
+  published
     property DmlNoCursorType: TSqlSynDmlNoCursorType read FDmlNoCursorType write FDmlNoCursorType;
   end;
 
@@ -1403,6 +1629,8 @@ should be rejected:
     FSelectExpr: TSqlSynExpr;
     FTargetList: TSqlSynList;
   public
+    function TreeAsText: string; override;
+  published
     property SelectExpr: TSQLSynExpr read FSelectExpr write FSelectExpr;
     property TargetList: TSqlSynList read FTargetList write FTargetList;
   end;
@@ -1411,6 +1639,8 @@ should be rejected:
   private
     FTable: TSqlSynIdent;
   public
+    function TreeAsText: string; override;
+  published
     property Table: TSqlSynIdent read FTable write FTable;
   end;
 
@@ -1419,6 +1649,8 @@ should be rejected:
     FTable: TSqlSynIdent;
     FWhere: TSqlSynExpr;
   public
+    function TreeAsText: string; override;
+  published
     property Table: TSqlSynIdent read FTable write FTable;
     property Where: TSqlSynExpr read FWhere write FWhere;
   end;
@@ -1429,6 +1661,8 @@ should be rejected:
     FColList: TSqlSynList;
     FQuery: TSqlSynExpr;
   public
+    function TreeAsText: string; override;
+  published
     property Table: TSqlSynIdent read FTable write FTable;
     property ColList: TSqlSynList read FColList write FColList;
     property Query: TSqlSynExpr read FQuery write FQuery;
@@ -1439,6 +1673,8 @@ should be rejected:
     FTable: TSqlSynIdent;
     FSetClauseList: TSqlSynList;
   public
+    function TreeAsText: string; override;
+  published
     property Table: TSqlSynIdent read FTable write FTable;
     property SetClauseList: TSqlSynList read FSetClauseList write FSetClauseList;
   end;
@@ -1448,6 +1684,8 @@ should be rejected:
     FColName: TSqlSynIdent;
     FUpdateSource: TSqlSynExpr;
   public
+    function TreeAsText: string; override;
+  published
     property ColName: TSqlSynIdent read FColName write FColName;
     property UpdateSource: TSqlSynExpr read FUpdateSource write FUpdateSource;
   end;
@@ -1458,6 +1696,8 @@ should be rejected:
     FSetClauseList: TSqlSynList;
     FWhereClause: TSqlSynExpr;
   public
+    function TreeAsText: string; override;
+  published
     property Table: TSqlSynIdent read FTable write FTable;
     property SetClauseList: TSqlSynList read FSetClauseList write FSetClauseList;
     property WhereClause: TSqlSynExpr read FWhereClause write FWhereClause;
@@ -1467,6 +1707,8 @@ should be rejected:
   private
     FModeList: TSqlSynList;
   public
+    function TreeAsText: string; override;
+  published
     property ModeList: TSqlSynList read FModeList write FModeList;
   end;
 
@@ -1495,6 +1737,8 @@ should be rejected:
     FRWVal: TTransactionRWVal;
     FDiagSize: TSqlSynNode;
   public
+    function TreeAsText: string; override;
+  published
     property ModeType: TTransactionModeType read FModeType write FModeType;
     property IsoVal: TTransactionIsoVal read FIsoVal write FIsoVal;
     property RWVal: TTransactionRWVal read FRWVal write FRWVal;
@@ -1507,6 +1751,8 @@ should be rejected:
     FImmediate: boolean;
     FConstraintNameList: TSqlSynList;
   public
+    function TreeAsText: string; override;
+  published
     property Immediate: boolean read FImmediate write FImmediate;
     property ConstraintNameList: TSqlSynList read FConstraintNameList write FConstraintNameList;
   end;
@@ -1515,6 +1761,8 @@ should be rejected:
   private
     FCommit: boolean;
   public
+    function TreeAsText: string; override;
+  published
     property Commit: boolean read FCommit write FCommit;
   end;
 
@@ -1522,6 +1770,7 @@ should be rejected:
   private
     FConnectionName: TSqlSynNode;
   public
+  published
     property ConnectionName: TSqlSynNode read FConnectionName write FConnectionName;
   end;
 
@@ -1530,11 +1779,14 @@ should be rejected:
     FServerName: TSqlSynNode;
     FUserName: TSqlSynNode;
   public
+    function TreeAsText: string; override;
+  published
     property ServerName: TSqlSynNode read FServerName write FServerName;
     property UserName: TSqlSynNode read FUserName write FUserName;
   end;
 
   TSqlSynDisconnectContext = (
+    ssdDefault, //Must be first: DISCONNECT DEFAULT arrives as NIL.
     ssdAll,
     ssdCurrent,
     ssdSpecified
@@ -1544,6 +1796,8 @@ should be rejected:
   private
     FConns: TSqlSynDisconnectContext;
   public
+    function TreeAsText: string; override;
+  published
     property Conns: TSqlSynDisconnectContext read FConns write FConns;
   end;
 
@@ -1559,57 +1813,428 @@ should be rejected:
     FSessionSetType: TSqlSynSessionSetType;
     FValueSpec: TSQLSynExpr;
   public
+    function TreeAsText: string; override;
+  published
     property SessionSetType: TSqlSynSessionSetType read FSessionSetType write FSessionSetType;
     property ValueSpec: TSQLSynExpr read FValueSpec write FValueSpec;
   end;
 
+//No more RTTI decls.
+{$IFNDEF SQLSYN_M_WAS_ON}
+  {$M-}
+{$ENDIF}
+{$UNDEF SQLSYN_M_WAS_ON}
+
+
 implementation
 
 uses
-  DLList;
+  DLList, TypInfo;
 
 const
   S_INSERTING_NIL_CHILD = 'Trying to insert a NIL node into tree structure.';
   S_INTERNAL_NODE = 'AST contains compiler internal nodes. Should have been removed by now.';
+  S_RTTI_COPY_REQUIRES_IDENTICAL_CLASSES = 'RTTI Copying mechanism requires identical classes.';
+  S_GET_IDX_FROM_OBJECT_NOT_FOUND = 'Could not find child object in list (Idx from object).';
+  S_GET_OBJECT_FROM_IDX_NOT_FOUND = 'List too short (Object from idx).';
+  S_RTTI_COPY_PROPTYPE_UNSUPP = 'Unsupported property type: ';
+  S_RTTI_COPY_UNKNOWN_PROPTYPE = 'Unknown property type.';
+  S_RTTI_COPY_UNDEFINED_PROPTYPE = 'Undefined property type.';
+  S_RTTI_CANNOT_COPY_READONLY_PROPERTY = 'Property is readonly, cannot copy it.';
 
-{ ESmarterNodeException }
-
-
-constructor ESQLSynException.CreateCtxt(const S:string; N1, N2: TSQLSynNode);
+function SymbolNameToString(const SymName: TSymbolName): string;
 begin
-  inherited Create(S);
-  FN1 := N1;
-  FN2 := N2;
+  result := string(SymName);
+end;
+
+function NodeSql(N: TSqlSynNode): string;
+begin
+  if Assigned(N) then
+    result := N.TreeAsText
+  else
+    result := '';
+end;
+
+//Prefix + N + Suffix, or nothing if N is NIL.
+function OptSql(const Prefix: string; N: TSqlSynNode; const Suffix: string = ''): string;
+begin
+  if Assigned(N) then
+    result := Prefix + N.TreeAsText + Suffix
+  else
+    result := '';
+end;
+
+//Children of N, separated by Sep. Children with no text are skipped.
+function ChildrenSql(N: TSqlSynNode; const Sep: string): string;
+var
+  C: TSqlSynNode;
+  S: string;
+begin
+  result := '';
+  if not Assigned(N) then
+    exit;
+  C := N.FirstChild;
+  while Assigned(C) do
+  begin
+    S := C.TreeAsText;
+    if S <> '' then
+    begin
+      if result <> '' then
+        result := result + Sep;
+      result := result + S;
+    end;
+    C := C.NextSibling;
+  end;
+end;
+
+function QuoteSql(const S: string; Q: Char): string;
+begin
+  result := Q + StringReplace(S, Q, Q + Q, [rfReplaceAll]) + Q;
+end;
+
+//A simple value specification: an identifier there is a parameter name,
+//which the grammar stores without its colon.
+function ValueSpecSql(N: TSqlSynNode): string;
+begin
+  if N is TSqlSynIdent then
+    result := ':' + N.TreeAsText
+  else
+    result := NodeSql(N);
+end;
+
+function CompOpSql(Op: TSqlSynCompOp): string;
+begin
+  case Op of
+    coEquals: result := '=';
+    coNotEquals: result := '<>';
+    coLessThan: result := '<';
+    coGreaterThan: result := '>';
+    coLessThanOrEq: result := '<=';
+    coGreaterThanOrEq: result := '>=';
+  else
+    result := '';
+  end;
+end;
+
+function QualFieldSql(F: TSQLSynQualField): string;
+begin
+  case F of
+    sqfSecond: result := 'SECOND';
+    sqfMinute: result := 'MINUTE';
+    sqfHour: result := 'HOUR';
+    sqfDay: result := 'DAY';
+    sqfMonth: result := 'MONTH';
+    sqfYear: result := 'YEAR';
+  else
+    result := '';
+  end;
+end;
+
+function PropagationSql(P: TSqlSynDropPropagation): string;
+begin
+  case P of
+    sdpRestrict: result := 'RESTRICT';
+    sdpCascade: result := 'CASCADE';
+  else
+    result := '';
+  end;
+end;
+
+function RefDoActionSql(A: TSqlSynRefDoAction): string;
+begin
+  case A of
+    rdaCascade: result := 'CASCADE';
+    rdaSetNull: result := 'SET NULL';
+    rdaSetDefault: result := 'SET DEFAULT';
+  else
+    result := '';
+  end;
 end;
 
 { TSQLSynNode }
 
+function TSqlSynNode.Clone: TSQLSynNode;
+begin
+  if Assigned(self) then
+  begin
+    if Assigned(Self.Tracker) then
+      result := TSqlSynNodeClass(self.ClassType).CreateWithTracker(self.Tracker)
+    else
+      result := TSQLSynNodeClass(self.ClassType).Create;
+    result.Assign(self);
+    //No ptr fixup needed.
+  end
+  else
+    result := nil;
+end;
+
+function TSqlSynNode.DeepClone: TSqlSynNode;
+begin
+  if Assigned(self) then
+  begin
+    if Assigned(Self.Tracker) then
+      result := TSqlSynNodeClass(self.ClassType).CreateWithTracker(self.Tracker)
+    else
+      result := TSQLSynNodeClass(self.ClassType).Create;
+    result.DeepAssign(self);
+    //No ptr fixup needed.
+  end
+  else
+    result := nil;
+end;
+
+procedure TSqlSynNode.Assign(Src: TSqlSynNode);
+begin
+  //Non-published internals assigned manaully.
+  FNodeType := src.FNodeType;
+  if ClassType <> Src.ClassType then
+    raise ESQLSynException.Create(S_RTTI_COPY_REQUIRES_IDENTICAL_CLASSES);
+  CopyPlainProperties(Src);
+end;
+
+procedure TSqlSynNode.DeepAssign(Src: TSqlSynNode);
+begin
+  //Non-published internals assigned manaully.
+  FNodeType := src.FNodeType;
+  if ClassType <> Src.ClassType then
+    raise ESQLSynException.Create(S_RTTI_COPY_REQUIRES_IDENTICAL_CLASSES);
+  CopyPlainProperties(Src);
+  CloneChildren(Src);
+  CopyClassProperties(Src);
+end;
+
+function TSqlSynNode.GetObjectIdx(ClassPropVal: TSqlSynNode): integer;
+var
+  N: TSqlSynNode;
+begin
+  result := 0;
+  N := FirstChild;
+  while Assigned(N) do
+  begin
+    if N = ClassPropVal then
+      exit;
+    Inc(Result);
+    N := N.NextSibling;
+  end;
+  raise ESQLSynException.Create(S_GET_IDX_FROM_OBJECT_NOT_FOUND);
+end;
+
+function TSqlSynNode.GetObjectFromIdx(ClassIdx: Integer): TSqlSynNode;
+var
+  i: integer;
+begin
+  i := 0;
+  result := FirstChild;
+  while Assigned(result) do
+  begin
+    if i = ClassIdx then
+      exit;
+    Inc(i);
+    result := Result.NextSibling;
+  end;
+  raise ESQLSynException.Create(S_GET_OBJECT_FROM_IDX_NOT_FOUND);
+end;
+
+//N.B. We do not support *all* the various property types here, just those
+//we need to get the job done. You may need to expand this if classes contain
+//embedded records, dynamic arrays etc etc.
+procedure TSqlSynNode.CopyProperties(Src:TSqlSynNode; CopyPlainProps: boolean; CopyClassProps: boolean);
+var
+  ObjTypeInfo: PTypeInfo;
+  PropCount, PropIdx: integer;
+  PropList: PPropList;
+  PropInfo: PPropInfo;
+  PropTypeInfo: PTypeInfo;
+
+  OrdPropVal: NativeInt;
+  EnumPropVal: string;
+  FloatPropVal: Extended;
+  StrPropVal: string;
+  AnsiStrPropVal: AnsiString;
+  ClassPropVal: TSqlSynNode;
+  ClassIdx: integer;
+  Int64PropVal: Int64;
+
+begin
+  ObjTypeInfo := PTypeInfo(ClassInfo);
+  Assert(ObjTypeInfo.Kind = tkClass);
+  Assert(CompareText(SymbolNameToString(ObjTypeInfo.Name), ClassName) = 0);
+  //Get property list for object.
+  PropCount := GetPropList(ObjTypeInfo, tkAny, nil);
+  if PropCount > 0 then
+  begin
+    GetMem(PropList, PropCount * sizeof(pointer));
+    try
+      GetPropList(ObjTypeInfo, tkAny, PropList);
+      //Property list now filled in with PPropInfo
+      for PropIdx := 0 to Pred(PropCount) do
+      begin
+        //Deal with each property in turn.
+        PropInfo := PropList[PropIdx];
+        PropTypeInfo := PropInfo.PropType^;
+        if not Assigned(PropInfo.SetProc) then
+          raise ESQLSynException.Create(S_RTTI_CANNOT_COPY_READONLY_PROPERTY);
+        //OK, now have just about everything we need to actually
+        //stream the data.
+        case PropTypeInfo.Kind of
+          tkInteger: begin
+            if CopyPlainProps then
+            begin
+              OrdPropVal := GetOrdProp(src, PropInfo);
+              SetOrdProp(self, PropInfo, OrdPropVal);
+            end;
+          end;
+          tkInt64: begin
+            if CopyPlainProps then
+            begin
+              Int64PropVal := GetInt64Prop(src, PropInfo);
+              SetInt64Prop(self, PropInfo, Int64PropVal);
+            end;
+          end;
+          tkChar: begin
+            if CopyPlainProps then
+            begin
+              OrdPropVal := GetOrdProp(src, PropInfo);
+              SetOrdProp(self, PropInfo, OrdPropVal);
+            end;
+          end;
+          tkEnumeration : begin
+            if CopyPlainProps then
+            begin
+              EnumPropVal := GetEnumProp(src, PropInfo);
+              SetEnumProp(self, Propinfo, EnumPropVal);
+            end;
+          end;
+          tkFloat : begin
+            if CopyPlainProps then
+            begin
+              FloatPropVal := GetFloatProp(src, PropInfo);
+              SetFloatProp(self, PropInfo, FloatPropVal);
+            end;
+          end;
+          tkString : begin
+            if CopyPlainProps then
+            begin
+              StrPropVal := GetStrProp(src, PropInfo);
+              SetStrProp(self, PropInfo, StrPropVal);
+            end;
+          end;
+          tkSet : begin
+            if CopyPlainProps then
+            begin
+              StrPropVal := GetSetProp(src, PropInfo);
+              SetSetProp(self, PropInfo, StrPropVal);
+            end;
+          end;
+          tkClass : begin
+            if CopyClassProps then
+            begin
+              //TODO - Check Get/Set ObjectProp work as expected.
+              ClassPropVal := GetObjectProp(src, PropInfo) as TSqlSynNode;
+              if Assigned(ClassPropVal) then
+              begin
+                //Indexes in list should be same for src and dst classes.
+                ClassIdx := src.GetObjectIdx(ClassPropVal);
+                ClassPropVal := self.GetObjectFromIdx(ClassIdx);
+                SetObjectProp(self, PropInfo, ClassPropVal);
+              end
+              else
+                SetObjectProp(self, PropInfo, nil);
+            end;
+          end;
+          tkWChar: begin
+            if CopyPlainProps then
+            begin
+              OrdPropVal := GetOrdProp(src, PropInfo);
+              SetOrdProp(self, PropInfo, OrdPropVal);
+            end;
+          end;
+          tkLString: begin
+            if CopyPlainProps then
+            begin
+              AnsiStrPropVal := GetAnsiStrProp(src, PropInfo);
+              SetAnsiStrProp(self, Propinfo, AnsiStrPropVal);
+            end;
+          end;
+          tkWString : begin
+            if CopyPlainProps then
+            begin
+              StrPropVal := GetWideStrProp(src, PropInfo);
+              SetWideStrProp(self, Propinfo, StrPropVal);
+            end;
+          end;
+          tkUString: begin
+            if CopyPlainProps then
+            begin
+              StrPropVal := GetUnicodeStrProp(src, PropInfo);
+              SetUnicodeStrProp(self, PropInfo, StrPropVal);
+            end;
+          end;
+          tkMethod,
+          tkVariant,
+          tkArray,
+          tkRecord,
+          tkInterface,
+          tkDynArray,
+          tkClassRef,
+          tkPointer,
+          tkProcedure: begin
+            raise ESQLSynException.Create(S_RTTI_COPY_PROPTYPE_UNSUPP + IntToStr(Ord(ProptypeInfo.Kind)));
+          end;
+          tkUnknown:
+            raise ESQLSynException.Create(S_RTTI_COPY_UNKNOWN_PROPTYPE);
+        else
+            raise ESQLSynException.Create(S_RTTI_COPY_UNDEFINED_PROPTYPE);
+        end;
+      end;
+    finally
+      FreeMem(PropList);
+    end;
+  end;
+end;
+
+procedure TSqlSynNode.CopyPlainProperties(Src:TSqlSynNode);
+begin
+  CopyProperties(Src, true, false);
+end;
+
+procedure TSqlSynNode.CopyClassProperties(Src: TSqlSynNode);
+begin
+  CopyProperties(Src, false, true);
+end;
+
+procedure TSqlSynNode.CloneChildren(Src: TSqlSynNode);
+var
+  Child, Clone: TSqlSynNode;
+begin
+  //Destroy all my existing children.
+  Child := FirstChild;
+  while Assigned(Child) do
+  begin
+    Child.RemoveFromTree;
+    Child.Free;
+    Child := FirstChild;
+  end;
+  //Clone src children.
+  Child := src.FirstChild;
+  while Assigned(Child) do
+  begin
+    Clone := Child.DeepClone;
+    InsertTailChild(Clone);
+    Child := Child.NextSibling;
+  end;
+end;
+
 constructor TSQLSynNode.Create;
 begin
   inherited;
-  InitNodeType;
+  FNodeType := NodeTypeSQL;
 end;
 
 constructor TSQLSynNode.CreateWithTracker(Tracker: TTracker);
 begin
   inherited;
-  InitNodeType;
-end;
-
-procedure TSQLSynNode.InitNodeType;
-begin
-  if Self is TSqlSynList then
-    FNodeType := sntList
-  else if Self is TSQLSynExpr then
-    FNodeType := sntExpr
-  else if Self is TSQLSynIdent then
-    FNodeType := sntIdent
-  else if Self is TSQLSynType then
-    FNodeType := sntType
-  else if Self is TSQLSynStructural then
-    FNodeType := sntStructural
-  else
-    FNodeType := sntNode;
+  FNodeType := NodeTypeSQL;
 end;
 
 destructor TSQLSynNode.Destroy;
@@ -1706,43 +2331,1310 @@ procedure TSQLSynNode.ValidateSelf;
 begin
 end;
 
-function TSQlSynNode.Clone: TSQLSynNode;
+function TSQLSynNode.AsText: string;
+var
+  PropCount, PropIdx: integer;
+  PropList: PPropList;
+  PropInfo: PPropInfo;
+  PropName, S: string;
+  I64: Int64;
 begin
-  Assert(false);
-  result := nil;
-  //TODO - write this.
+  result := ClassName;
+  if SameText(Copy(result, 1, 7), 'TSqlSyn') then
+    result := Copy(result, 8, MaxInt)
+  else if SameText(Copy(result, 1, 4), 'TSql') then
+    result := Copy(result, 5, MaxInt)
+  else if Copy(result, 1, 1) = 'T' then
+    result := Copy(result, 2, MaxInt);
+  PropCount := GetPropList(PTypeInfo(ClassInfo), tkAny, nil);
+  GetMem(PropList, PropCount * SizeOf(Pointer));
+  try
+    GetPropList(PTypeInfo(ClassInfo), tkAny, PropList);
+    for PropIdx := 0 to Pred(PropCount) do
+    begin
+      PropInfo := PropList[PropIdx];
+      PropName := SymbolNameToString(PropInfo.Name);
+      S := '';
+      case PropInfo.PropType^.Kind of
+        tkEnumeration:
+          if PropInfo.PropType^ = TypeInfo(Boolean) then
+          begin
+            if GetOrdProp(Self, PropInfo) <> 0 then
+              S := PropName;
+          end
+          else
+            S := PropName + '=' + GetEnumProp(Self, PropInfo);
+        tkInteger, tkChar, tkWChar:
+          if GetOrdProp(Self, PropInfo) <> 0 then
+            S := PropName + '=' + IntToStr(GetOrdProp(Self, PropInfo));
+        tkInt64:
+        begin
+          I64 := GetInt64Prop(Self, PropInfo);
+          if I64 <> 0 then
+            S := PropName + '=' + IntToStr(I64);
+        end;
+        tkString, tkLString, tkWString, tkUString:
+        begin
+          S := GetStrProp(Self, PropInfo);
+          if S <> '' then
+            S := PropName + '=''' + S + '''';
+        end;
+      end;
+      if S <> '' then
+        result := result + ' ' + S;
+    end;
+  finally
+    FreeMem(PropList);
+  end;
+end;
+
+function TSQLSynNode.TreeAsText: string;
+begin
+  result := ChildrenSql(Self, ' ');
+end;
+
+{ TSqlSynList }
+
+function TSqlSynList.TreeAsText: string;
+begin
+  result := ChildrenSql(Self, ', ');
+end;
+
+{ ESQLSynException }
+
+constructor ESQLSynException.CreateCtxt(const S:string; N1, N2: TSQLSynNode);
+begin
+  inherited Create(S);
+  FN1 := N1;
+  FN2 := N2;
+end;
+
+{ TSQLSynExpr }
+
+function TSQLSynExpr.ExprText: string;
+begin
+  result := ChildrenSql(Self, ' ');
+end;
+
+function TSQLSynExpr.TreeAsText: string;
+var
+  i: integer;
+begin
+  result := ExprText;
+  for i := 1 to ParenCount do
+    result := '(' + result + ')';
+end;
+
+{ TSqlSynIdentWrapper }
+
+function TSqlSynIdentWrapper.ExprText: string;
+begin
+  result := NodeSql(Ident);
+end;
+
+{ TSQLSynLiteral }
+
+function TSQLSynLiteral.ExprText: string;
+begin
+  case LitType of
+    sltNatString: result := 'N' + QuoteSql(Text, '''');
+    sltString, sltIntervalString: result := QuoteSql(Text, '''');
+    sltBitString: result := 'B' + QuoteSql(Text, '''');
+    sltHexString: result := 'X' + QuoteSql(Text, '''');
+    sltDate: result := 'DATE ' + QuoteSql(Text, '''');
+    sltTime: result := 'TIME ' + QuoteSql(Text, '''');
+    sltTimestamp: result := 'TIMESTAMP ' + QuoteSql(Text, '''');
+  else
+    //Numbers: Text is the number as written.
+    result := Text;
+  end;
+end;
+
+{ TSQLSynIntervalLiteral }
+
+function TSQLSynIntervalLiteral.ExprText: string;
+begin
+  result := 'INTERVAL ';
+  if Negated then
+    result := result + '-';
+  result := result + NodeSql(Interval) + OptSql(' ', Qualifier);
+end;
+
+{ TSQLSynIdent }
+
+function TSQLSynIdent.TreeAsText: string;
+begin
+  //SqlText is the name as written (delimited parts keep their quotes).
+  if SqlText <> '' then
+    result := SqlText
+  else
+    result := IdentName;
+  if LocalName then
+    result := 'MODULE.' + result;
+end;
+
+{ TSQLSynType }
+
+function TSQLSynType.TreeAsText: string;
+begin
+  //Lengths and precisions are ignored by the grammar, so not kept.
+  case GeneralType of
+    sgtExactNumeric: result := 'NUMERIC';
+    sgtApproxNumeric: result := 'FLOAT';
+    sgtNatString: result := 'NATIONAL CHARACTER VARYING';
+    sgtString: result := 'CHARACTER VARYING';
+    sgtBitString, sgtHexString: result := 'BIT VARYING';
+    sgtDate: result := 'DATE';
+    sgtTime: result := 'TIME';
+    sgtTimestamp: result := 'TIMESTAMP';
+    sgtInterval: result := 'INTERVAL';
+  else
+    result := '';
+  end;
+end;
+
+{ TSQLSynIntervalType }
+
+function TSQLSynIntervalType.TreeAsText: string;
+begin
+  result := 'INTERVAL' + OptSql(' ', Qualifier);
+end;
+
+{ TSqlSynBuiltin }
+
+function TSqlSynBuiltin.ExprText: string;
+begin
+  case BuiltInType of
+    sftCurrentDate: result := 'CURRENT_DATE';
+    sftCurrentTime: result := 'CURRENT_TIME';
+    sftCurrentTimestamp: result := 'CURRENT_TIMESTAMP';
+    sftUser: result := 'USER';
+    sftCurrentUser: result := 'CURRENT_USER';
+    sftSessionUser: result := 'SESSION_USER';
+    sftSystemUser: result := 'SYSTEM_USER';
+    sftNull: result := 'NULL';
+    sftValue: result := 'VALUE';
+  else
+    result := '';
+  end;
+end;
+
+{ TSQLSynIntervalQualifier }
+
+function TSQLSynIntervalQualifier.TreeAsText: string;
+begin
+  result := QualFieldSql(Start);
+  if _End <> Start then
+    result := result + ' TO ' + QualFieldSql(_End);
+end;
+
+{ TSqlSynTopLevel }
+
+function TSqlSynTopLevel.TreeAsText: string;
+var
+  Child, Stmt: TSqlSynNode;
+  S: string;
+begin
+  result := '';
+  Child := FirstChild;
+  if Child is TSqlSynList then
+  begin
+    //A script: one statement per line, each with its semicolon.
+    Stmt := Child.FirstChild;
+    while Assigned(Stmt) do
+    begin
+      S := Stmt.TreeAsText;
+      if S <> '' then
+        result := result + S + ';' + sLineBreak;
+      Stmt := Stmt.NextSibling;
+    end;
+  end
+  else
+    result := NodeSql(Child); //A module.
+end;
+
+{ TSQLSynModule }
+
+function TSQLSynModule.TreeAsText: string;
+var
+  S: string;
+begin
+  result := 'MODULE' + OptSql(' ', Name) + OptSql(' LANGUAGE ', Language)
+    + OptSql(' ', AuthClause);
+  S := ChildrenSql(TempTables, ' ');
+  if S <> '' then
+    result := result + ' ' + S;
+  S := ChildrenSql(Contents, ' ');
+  if S <> '' then
+    result := result + ' ' + S;
+end;
+
+{ TSqlSynModuleAuth }
+
+function TSqlSynModuleAuth.TreeAsText: string;
+begin
+  result := OptSql('SCHEMA ', Schema);
+  if Assigned(Auth) then
+  begin
+    if result <> '' then
+      result := result + ' ';
+    result := result + 'AUTHORIZATION ' + Auth.TreeAsText;
+  end;
+end;
+
+{ TSqlSynCreateOrDeclTable }
+
+function TSqlSynCreateOrDeclTable.TreeAsText: string;
+begin
+  if Declared then
+    result := 'DECLARE LOCAL TEMPORARY TABLE '
+  else
+  begin
+    result := 'CREATE ';
+    case TempOpts of
+      dtoGlobalTemporary: result := result + 'GLOBAL TEMPORARY ';
+      dtoLocalTemporary: result := result + 'LOCAL TEMPORARY ';
+    end;
+    result := result + 'TABLE ';
+  end;
+  result := result + NodeSql(Name) + ' (' + NodeSql(ElementList) + ')';
+  case RowCommitAction of
+    rcaCommitRows: result := result + ' ON COMMIT PRESERVE ROWS';
+    rcaDeleteRows: result := result + ' ON COMMIT DELETE ROWS';
+  end;
+end;
+
+{ TSqlSynColDef }
+
+function TSqlSynColDef.TreeAsText: string;
+var
+  S: string;
+begin
+  result := NodeSql(Name) + OptSql(' ', Datatype) + OptSql(' DEFAULT ', _Default);
+  S := ChildrenSql(Constraints, ' ');
+  if S <> '' then
+    result := result + ' ' + S;
+end;
+
+{ TSqlSynConstraint }
+
+function TSqlSynConstraint.TreeAsText: string;
+begin
+  result := OptSql('CONSTRAINT ', Name, ' ') + NodeSql(Detail)
+    + OptSql(' ', Attributes);
+end;
+
+{ TSqlSynTableConstraint }
+
+function TSqlSynTableConstraint.TreeAsText: string;
+begin
+  result := OptSql('CONSTRAINT ', Name, ' ');
+  if Assigned(Detail) and (Detail.DetailType = cdtReferences) then
+    result := result + 'FOREIGN KEY (' + NodeSql(Columns) + ') ' + Detail.TreeAsText
+  else
+    result := result + NodeSql(Detail) + ' (' + NodeSql(Columns) + ')';
+  result := result + OptSql(' ', Attributes);
+end;
+
+{ TSqlSynConstraintDetail }
+
+function TSqlSynConstraintDetail.TreeAsText: string;
+begin
+  case DetailType of
+    cdtNotNull: result := 'NOT NULL';
+    cdtUnique: result := 'UNIQUE';
+    cdtPrimaryKey: result := 'PRIMARY KEY';
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSynReferencesConstraintDetail }
+
+function TSqlSynReferencesConstraintDetail.TreeAsText: string;
+begin
+  result := 'REFERENCES ' + NodeSql(ReferencesTable)
+    + OptSql(' (', ReferencesColumns, ')');
+  case MatchType of
+    mtFull: result := result + ' MATCH FULL';
+    mtPartial: result := result + ' MATCH PARTIAL';
+  end;
+  result := result + OptSql(' ', RefAction);
+end;
+
+{ TSqlSynConstraintAttributes }
+
+function TSqlSynConstraintAttributes.TreeAsText: string;
+begin
+  case Deferrable of
+    ssdNotDeferrable: result := 'NOT DEFERRABLE';
+    ssdDeferrable: result := 'DEFERRABLE';
+  else
+    result := '';
+  end;
+  if InitDeferred <> sidUnspec then
+  begin
+    if result <> '' then
+      result := result + ' ';
+    if InitDeferred = sidInitDeferred then
+      result := result + 'INITIALLY DEFERRED'
+    else
+      result := result + 'INITIALLY IMMEDIATE';
+  end;
 end;
 
 { TSqlSynRefAction }
 
 procedure TSqlSynRefAction.MergeWith(Other: TSqlSynRefAction);
 begin
-  Assert(false);
-  //TODO - write this.
+  if Other.UpdateAction <> rdaNone then
+  begin
+    Assert(UpdateAction = rdaNone);
+    UpdateAction := Other.UpdateAction;
+  end;
+  if Other.DeleteAction <> rdaNone then
+  begin
+    Assert(DeleteAction = rdaNone);
+    DeleteAction := Other.DeleteAction;
+  end;
 end;
 
-{ TSqlSynAddTableConstraint }
-
-procedure TSqlSynAddTableConstraint.PropagateNameUp;
+function TSqlSynRefAction.TreeAsText: string;
 begin
-  Assert(false);
-  //TODO - write this.
+  //NO ACTION is the default, so it is left out.
+  result := '';
+  if RefDoActionSql(UpdateAction) <> '' then
+    result := 'ON UPDATE ' + RefDoActionSql(UpdateAction);
+  if RefDoActionSql(DeleteAction) <> '' then
+  begin
+    if result <> '' then
+      result := result + ' ';
+    result := result + 'ON DELETE ' + RefDoActionSql(DeleteAction);
+  end;
+end;
+
+{ TSqlSynUnaryOperator }
+
+function TSqlSynUnaryOperator.ExprText: string;
+var
+  S: string;
+begin
+  case ExprType of
+    setUnaryNot:
+      //x IS NOT TRUE is built as NOT (x IS TRUE): give it back as written.
+      if (Expr is TSqlSynBinaryOperator) and (Expr.ExprType = setBinaryTest)
+        and (Expr.ParenCount = 0) then
+        result := NodeSql((Expr as TSqlSynBinaryOperator).Left) + ' IS NOT '
+          + NodeSql((Expr as TSqlSynBinaryOperator).Right)
+      else
+        result := 'NOT ' + NodeSql(Expr);
+    setUnaryPlus:
+      result := '+' + NodeSql(Expr);
+    setUnaryMinus:
+    begin
+      S := NodeSql(Expr);
+      //Keep - - x apart: -- starts a comment.
+      if Copy(S, 1, 1) = '-' then
+        result := '- ' + S
+      else
+        result := '-' + S;
+    end;
+  else
+    result := NodeSql(Expr);
+  end;
+end;
+
+{ TSqlSynIntervalQualifierOperator }
+
+function TSqlSynIntervalQualifierOperator.ExprText: string;
+begin
+  result := NodeSql(Expr) + OptSql(' ', Qualifier);
+end;
+
+{ TSqlSynCastOperator }
+
+function TSqlSynCastOperator.ExprText: string;
+begin
+  result := 'CAST(' + NodeSql(Expr) + ' AS ' + NodeSql(CastType) + ')';
+end;
+
+{ TSqlSynBinaryOperator }
+
+function TSqlSynBinaryOperator.ExprText: string;
+var
+  Op: string;
+begin
+  case ExprType of
+    setBinaryOr: Op := 'OR';
+    setBinaryAnd: Op := 'AND';
+    setBinaryTest: Op := 'IS';
+    setBinaryMul: Op := '*';
+    setBinaryDiv: Op := '/';
+    setBinaryAdd: Op := '+';
+    setBinarySub: Op := '-';
+    setBinaryCat: Op := '||';
+  else
+    Op := '?';
+  end;
+  result := NodeSql(Left) + ' ' + Op + ' ' + NodeSql(Right);
+end;
+
+{ TSqlRowValConstructor }
+
+function TSqlRowValConstructor.ExprText: string;
+begin
+  //A row of several values has its brackets in ParenCount.
+  result := ChildrenSql(Self, ', ');
+end;
+
+{ TSqlTableValConstructor }
+
+function TSqlTableValConstructor.ExprText: string;
+begin
+  result := 'VALUES ' + ChildrenSql(Self, ', ');
+end;
+
+{ TSqlSynParameterSpec }
+
+function TSqlSynParameterSpec.ExprText: string;
+begin
+  result := ':' + NodeSql(ParamName) + OptSql(' INDICATOR :', Indicator);
+end;
+
+{ TSqlSynSetFunction }
+
+function TSqlSynSetFunction.ExprText: string;
+begin
+  case SetFunctionType of
+    ssfAvg: result := 'AVG(';
+    ssfMin: result := 'MIN(';
+    ssfMax: result := 'MAX(';
+    ssfSum: result := 'SUM(';
+    ssfCount: result := 'COUNT(';
+  else
+    result := '(';
+  end;
+  case Quantifier of
+    ssqWildCard: result := result + '*';
+    ssqDistinct: result := result + 'DISTINCT ' + NodeSql(Expr);
+    ssqAll: result := result + 'ALL ' + NodeSql(Expr);
+  else
+    result := result + NodeSql(Expr);
+  end;
+  result := result + ')';
+end;
+
+{ TSqlSynQueryBinary }
+
+function TSqlSynQueryBinary.ExprText: string;
+begin
+  result := NodeSql(Left);
+  case ExprType of
+    setQueryUnion: result := result + ' UNION';
+    setQueryExcept: result := result + ' EXCEPT';
+    setQueryIntersect: result := result + ' INTERSECT';
+  end;
+  if All then
+    result := result + ' ALL';
+  if CorrespondingSpec then
+    result := result + ' CORRESPONDING' + OptSql(' BY (', Corresponding, ')');
+  result := result + ' ' + NodeSql(Right);
+end;
+
+{ TSqlSynSelectList }
+
+function TSqlSynSelectList.TreeAsText: string;
+begin
+  if Wildcard then
+    result := '*'
+  else
+    result := ChildrenSql(Self, ', ');
+end;
+
+{ TSqlSynQuerySelect }
+
+function TSqlSynQuerySelect.SelectHeadSql: string;
+begin
+  result := 'SELECT ';
+  case Quantifier of
+    ssqDistinct: result := result + 'DISTINCT ';
+    ssqAll: result := result + 'ALL ';
+  end;
+  result := result + NodeSql(SelectList);
+end;
+
+function TSqlSynQuerySelect.TableExprSql: string;
+begin
+  result := ' FROM ' + NodeSql(From) + OptSql(' WHERE ', Where)
+    + OptSql(' GROUP BY ', GroupBy) + OptSql(' HAVING ', Having);
+end;
+
+function TSqlSynQuerySelect.ExprText: string;
+begin
+  if ImplicitJoinQuery then
+    //A bare join used as a query: the parser built SELECT * FROM <join>.
+    result := NodeSql(From)
+  else
+    result := SelectHeadSql + TableExprSql;
+end;
+
+{ TSqlSynDirectQueryWrapper }
+
+function TSqlSynDirectQueryWrapper.ExprText: string;
+begin
+  result := NodeSql(Query) + OptSql(' ORDER BY ', OrderBy);
+end;
+
+{ TSqlSynDerivedColumn }
+
+function TSqlSynDerivedColumn.TreeAsText: string;
+begin
+  result := NodeSql(Expr) + OptSql(' AS ', AsClause);
+end;
+
+{ TSqlSynCorrelation }
+
+function TSqlSynCorrelation.ExprText: string;
+begin
+  result := NodeSql(TableLike) + OptSql(' AS ', CorrelationName)
+    + OptSql(' (', Columns, ')');
+end;
+
+{ TSqlSynJoinSpec }
+
+function TSqlSynJoinSpec.TreeAsText: string;
+begin
+  case SpecType of
+    stJoinCond: result := 'ON ' + NodeSql(JoinCondition);
+    stNamedColsJoin: result := 'USING (' + NodeSql(ColList) + ')';
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSynJoinBinary }
+
+function TSqlSynJoinBinary.ExprText: string;
+begin
+  result := NodeSql(Left) + ' ';
+  if Natural then
+    result := result + 'NATURAL ';
+  case JoinType of
+    jtLeft: result := result + 'LEFT ';
+    jtRight: result := result + 'RIGHT ';
+    jtFull: result := result + 'FULL ';
+    jtCross: result := result + 'CROSS ';
+    jtUnion: result := result + 'UNION ';
+  end;
+  if Outer then
+    result := result + 'OUTER ';
+  result := result + 'JOIN ' + NodeSql(Right) + OptSql(' ', Spec);
+end;
+
+{ TSqlSynExplicitTable }
+
+function TSqlSynExplicitTable.ExprText: string;
+begin
+  result := 'TABLE ' + NodeSql(TableName);
+end;
+
+{ TSqlSynCaseAbbr }
+
+function TSqlSynCaseAbbr.ExprText: string;
+begin
+  case CaseType of
+    scetNullif: result := 'NULLIF(' + NodeSql(FirstExpr) + ', ' + NodeSql(LastExpr) + ')';
+    scetCoalesce: result := 'COALESCE(' + NodeSql(List) + ')';
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSynSimpleSearchedCase }
+
+function TSqlSynSimpleSearchedCase.ExprText: string;
+begin
+  result := 'CASE' + OptSql(' ', Operand) + ' ' + ChildrenSql(WhenClauses, ' ')
+    + OptSql(' ELSE ', _Else) + ' END';
+end;
+
+{ TSqlSynSimpleCaseWhen }
+
+function TSqlSynSimpleCaseWhen.TreeAsText: string;
+begin
+  result := 'WHEN ' + NodeSql(ComparatorOrSearched) + ' THEN ' + NodeSql(_When);
+end;
+
+{ TSQLSynUnaryNumericFunction }
+
+function TSQLSynUnaryNumericFunction.ExprText: string;
+begin
+  case LengthSubtype of
+    lfsChar: result := 'CHAR_LENGTH(';
+    lfsOctet: result := 'OCTET_LENGTH(';
+    lfsBit: result := 'BIT_LENGTH(';
+  else
+    result := '(';
+  end;
+  result := result + NodeSql(Expr) + ')';
+end;
+
+{ TSqlSynExtractFunction }
+
+function TSqlSynExtractFunction.ExprText: string;
+begin
+  result := 'EXTRACT(' + QualFieldSql(ExtractField) + ' FROM ' + NodeSql(Expr) + ')';
+end;
+
+{ TSqlSynBinaryNumericFunction }
+
+function TSqlSynBinaryNumericFunction.ExprText: string;
+begin
+  result := 'POSITION(' + NodeSql(Expr) + ' IN ' + NodeSql(SecondExpr) + ')';
+end;
+
+{ TSqlSynCharacterFunction }
+
+function TSqlSynCharacterFunction.ExprText: string;
+begin
+  case FuncType of
+    cfsSubString:
+      result := 'SUBSTRING(' + NodeSql(First) + ' FROM ' + NodeSql(Second)
+        + OptSql(' FOR ', Third) + ')';
+    cfsFold:
+      if FoldType = sftUpper then
+        result := 'UPPER(' + NodeSql(First) + ')'
+      else
+        result := 'LOWER(' + NodeSql(First) + ')';
+    cfsTrim:
+      //TRIM(source), or TRIM(spec char FROM source) with all three.
+      if Assigned(Third) then
+        result := 'TRIM(' + NodeSql(First) + ' ' + NodeSql(Second) + ' FROM '
+          + NodeSql(Third) + ')'
+      else
+        result := 'TRIM(' + NodeSql(First) + ')';
+    cfsTrimChar, cfsTrimSpec:
+      result := 'TRIM(' + NodeSql(First) + ' FROM ' + NodeSql(Second) + ')';
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSynSpecification }
+
+function TSqlSynSpecification.ExprText: string;
+begin
+  case SpecType of
+    sstNull: result := 'NULL';
+    sstDefault: result := 'DEFAULT';
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSynTrimSpecification }
+
+function TSqlSynTrimSpecification.TreeAsText: string;
+begin
+  case SpecType of
+    sttLeading: result := 'LEADING';
+    sttTrailing: result := 'TRAILING';
+    sttBoth: result := 'BOTH';
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSyn1VPredicate }
+
+function TSqlSyn1VPredicate.ExprText: string;
+begin
+  case PredicateType of
+    sptNullPredicate: result := NodeSql(Expr) + ' IS NULL';
+    sptNotNullPredicate: result := NodeSql(Expr) + ' IS NOT NULL';
+    sptExistsPredicate: result := 'EXISTS ' + NodeSql(Expr);
+    sptUniquePredicate: result := 'UNIQUE ' + NodeSql(Expr);
+  else
+    result := NodeSql(Expr);
+  end;
+end;
+
+{ TSqlSynInPredicate }
+
+function TSqlSynInPredicate.ExprText: string;
+begin
+  result := NodeSql(Expr);
+  if PredicateType = sptNotInPredicate then
+    result := result + ' NOT IN '
+  else
+    result := result + ' IN ';
+  //A value list needs its brackets; a subquery has them in ParenCount.
+  if InList is TSqlSynList then
+    result := result + '(' + InList.TreeAsText + ')'
+  else
+    result := result + NodeSql(InList);
+end;
+
+{ TSqlSyn2VPredicate }
+
+function TSqlSyn2VPredicate.ExprText: string;
+begin
+  //Only OVERLAPS uses this class directly.
+  result := NodeSql(Left) + ' OVERLAPS ' + NodeSql(Right);
+end;
+
+{ TSqlSynComparisonPredicate }
+
+function TSqlSynComparisonPredicate.ExprText: string;
+begin
+  result := NodeSql(Left) + ' ' + CompOpSql(CompOp) + ' ' + NodeSql(Right);
+end;
+
+{ TSqlSynQuantComparisonPredicate }
+
+function TSqlSynQuantComparisonPredicate.ExprText: string;
+begin
+  result := NodeSql(Left) + ' ' + CompOpSql(CompOp) + ' ';
+  case Quantifier of
+    sqtAll: result := result + 'ALL ';
+    sqtSome: result := result + 'SOME ';
+    sqtAny: result := result + 'ANY ';
+  end;
+  result := result + NodeSql(Right);
+end;
+
+{ TSqlSynMatchPredicate }
+
+function TSqlSynMatchPredicate.ExprText: string;
+begin
+  result := NodeSql(Left) + ' MATCH ';
+  if UniqueOpt = suoUnique then
+    result := result + 'UNIQUE ';
+  case PartialOpt of
+    spoPartial: result := result + 'PARTIAL ';
+    spoFull: result := result + 'FULL ';
+  end;
+  result := result + NodeSql(Right);
+end;
+
+{ TSqlSyn3VPredicate }
+
+function TSqlSyn3VPredicate.ExprText: string;
+begin
+  case PredicateType of
+    sptBetweenPredicate, sptNotBetweenPredicate:
+    begin
+      result := NodeSql(Left);
+      if PredicateType = sptNotBetweenPredicate then
+        result := result + ' NOT';
+      result := result + ' BETWEEN ' + NodeSql(Middle) + ' AND ' + NodeSql(Right);
+    end;
+    sptLikePredicate, sptNotLikePredicate:
+    begin
+      result := NodeSql(Left);
+      if PredicateType = sptNotLikePredicate then
+        result := result + ' NOT';
+      result := result + ' LIKE ' + NodeSql(Middle) + OptSql(' ESCAPE ', Right);
+    end;
+  else
+    result := ChildrenSql(Self, ' ');
+  end;
+end;
+
+{ TSqlSynTruthValue }
+
+function TSqlSynTruthValue.ExprText: string;
+begin
+  case TruthValue of
+    tvtFalse: result := 'FALSE';
+    tvtTrue: result := 'TRUE';
+    tvtUnknown: result := 'UNKNOWN';
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSynDeclCursor }
+
+function TSqlSynDeclCursor.TreeAsText: string;
+begin
+  result := 'DECLARE ' + NodeSql(Name);
+  if Insensitive then
+    result := result + ' INSENSITIVE';
+  if Scroll then
+    result := result + ' SCROLL';
+  result := result + ' CURSOR FOR ' + NodeSql(Query) + OptSql(' ORDER BY ', OrderBy)
+    + OptSql(' ', Updatability);
+end;
+
+{ TSqlSynSortSpecification }
+
+function TSqlSynSortSpecification.TreeAsText: string;
+begin
+  result := NodeSql(SortKey);
+  case OrderingSpecType of
+    ostAscending: result := result + ' ASC';
+    ostDescending: result := result + ' DESC';
+  end;
+end;
+
+{ TSqlSynUpdatability }
+
+function TSqlSynUpdatability.TreeAsText: string;
+begin
+  if ForUpdate then
+    result := 'FOR UPDATE' + OptSql(' OF ', Columns)
+  else
+    result := 'FOR READ ONLY';
+end;
+
+{ TSqlSynProcedure }
+
+function TSqlSynProcedure.TreeAsText: string;
+begin
+  //No statement means it was not supported, so neither is the procedure.
+  if not Assigned(Statement) then
+    result := ''
+  else
+    result := 'PROCEDURE ' + NodeSql(Name) + ' (' + NodeSql(ParamDecls) + '); '
+      + Statement.TreeAsText + ';';
+end;
+
+{ TSqlSynParameterDecl }
+
+function TSqlSynParameterDecl.TreeAsText: string;
+begin
+  result := ':' + NodeSql(Name) + OptSql(' ', DataType);
+end;
+
+{ TSqlSynStatusParamDecl }
+
+function TSqlSynStatusParamDecl.TreeAsText: string;
+begin
+  if SqlCode then
+    result := 'SQLCODE'
+  else if SqlState then
+    result := 'SQLSTATE'
+  else
+    result := '';
+end;
+
+{ TSqlSynSchema }
+
+function TSqlSynSchema.TreeAsText: string;
+var
+  S: string;
+begin
+  result := 'CREATE SCHEMA' + OptSql(' ', Name) + OptSql(' AUTHORIZATION ', Authorization);
+  S := ChildrenSql(Elements, ' ');
+  if S <> '' then
+    result := result + ' ' + S;
+end;
+
+{ TSqlSynDomain }
+
+function TSqlSynDomain.TreeAsText: string;
+begin
+  result := 'CREATE DOMAIN ' + NodeSql(Name) + ' AS ' + NodeSql(DataType)
+    + OptSql(' DEFAULT ', _Default) + OptSql(' ', Constraint);
+end;
+
+{ TSqlSynView }
+
+function TSqlSynView.TreeAsText: string;
+begin
+  result := 'CREATE VIEW ' + NodeSql(Name) + OptSql(' (', ColumnList, ')')
+    + ' AS ' + NodeSql(QueryExpr);
+  case ViewCheck of
+    vcoCheck: result := result + ' WITH CHECK OPTION';
+    vcoCascadedCheck: result := result + ' WITH CASCADED CHECK OPTION';
+    vcoLocalCheck: result := result + ' WITH LOCAL CHECK OPTION';
+  end;
+end;
+
+{ TSqlSynGrantStatement }
+
+function TSqlSynGrantStatement.ObjectSql: string;
+begin
+  if ObjectKind <> '' then
+    result := ObjectKind + ' ' + NodeSql(ObjectName)
+  else
+    result := NodeSql(ObjectName);
+end;
+
+function TSqlSynGrantStatement.TreeAsText: string;
+begin
+  result := 'GRANT ' + NodeSql(Privs) + ' ON ' + ObjectSql + ' TO '
+    + NodeSql(GranteeList);
+  if GrantOption then
+    result := result + ' WITH GRANT OPTION';
+end;
+
+{ TSqlSynPriv }
+
+function TSqlSynPriv.TreeAsText: string;
+begin
+  case Priv of
+    ssptAll: result := 'ALL PRIVILEGES';
+    ssptSelect: result := 'SELECT';
+    ssptDelete: result := 'DELETE';
+    ssptInsert: result := 'INSERT';
+    ssptUpdate: result := 'UPDATE';
+    ssptReferences: result := 'REFERENCES';
+    ssptUsage: result := 'USAGE';
+  else
+    result := '';
+  end;
+  result := result + OptSql(' (', ColumnList, ')');
+end;
+
+{ TSqlSynAssertion }
+
+function TSqlSynAssertion.TreeAsText: string;
+begin
+  result := 'CREATE ASSERTION ' + NodeSql(Name) + ' CHECK (' + NodeSql(SearchCondition)
+    + ')' + OptSql(' ', Attributes);
+end;
+
+{ TSqlSynDropEntity }
+
+function TSqlSynDropEntity.TreeAsText: string;
+begin
+  case DropType of
+    codSchema: result := 'DROP SCHEMA ';
+    codTable: result := 'DROP TABLE ';
+    codView: result := 'DROP VIEW ';
+    codDomain: result := 'DROP DOMAIN ';
+    codAssertion: result := 'DROP ASSERTION ';
+  else
+    result := 'DROP ';
+  end;
+  result := result + NodeSql(Name);
+  if DropType <> codAssertion then
+    result := result + ' ' + PropagationSql(Propagation);
+end;
+
+{ TSqlSynAlterTable }
+
+function TSqlSynAlterTable.TreeAsText: string;
+begin
+  result := 'ALTER TABLE ' + NodeSql(Name) + OptSql(' ', Action);
 end;
 
 { TSqlSynAlterColDef }
 
 procedure TSqlSynAlterColDef.PropagateNameUp;
 begin
-  Assert(false);
-  //TODO - write this.
+  Assert(not Assigned(ColName));
+  ColName := ColDef.Name.DeepClone as TSqlSynIdent;
+  InsertHeadChild(Colname);
+end;
+
+function TSqlSynAlterColDef.TreeAsText: string;
+begin
+  case ActionType of
+    atatAddCol: result := 'ADD COLUMN ' + NodeSql(ColDef);
+    atatAlterColSetDefault:
+      result := 'ALTER COLUMN ' + NodeSql(ColName) + ' SET DEFAULT ' + NodeSql(DefaultClause);
+    atatAlterColDropDefault:
+      result := 'ALTER COLUMN ' + NodeSql(ColName) + ' DROP DEFAULT';
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSynDropTableComponent }
+
+function TSqlSynDropTableComponent.TreeAsText: string;
+begin
+  if ActionType = atatDropCons then
+    result := 'DROP CONSTRAINT '
+  else
+    result := 'DROP COLUMN ';
+  result := result + NodeSql(Name) + ' ' + PropagationSql(Propagation);
+end;
+
+{ TSqlSynAddTableConstraint }
+
+procedure TSqlSynAddTableConstraint.PropagateNameUp;
+begin
+  Assert(not Assigned(Name));
+  Name := Constraint.Name.DeepClone as TSqlSynIdent;
+  if Assigned(Name) then
+    InsertHeadChild(Name);
+end;
+
+function TSqlSynAddTableConstraint.TreeAsText: string;
+begin
+  result := 'ADD ' + NodeSql(Constraint);
+end;
+
+{ TSqlSynRevokeStatement }
+
+function TSqlSynRevokeStatement.TreeAsText: string;
+begin
+  result := 'REVOKE ';
+  if GrantOption then
+    result := result + 'GRANT OPTION FOR ';
+  result := result + NodeSql(Privs) + ' ON ' + ObjectSql + ' FROM '
+    + NodeSql(GranteeList) + ' ' + PropagationSql(Propagation);
+end;
+
+{ TSqlSynAlterDomain }
+
+function TSqlSynAlterDomain.TreeAsText: string;
+begin
+  result := 'ALTER DOMAIN ' + NodeSql(Name) + OptSql(' ', Action);
+end;
+
+{ TSqlSynAlterDomainAction }
+
+function TSqlSynAlterDomainAction.TreeAsText: string;
+begin
+  if ActionType = adatAlterDropDefault then
+    result := 'DROP DEFAULT'
+  else
+    result := '';
+end;
+
+{ TSqlSynSetDomainDefaultAction }
+
+function TSqlSynSetDomainDefaultAction.TreeAsText: string;
+begin
+  result := 'SET DEFAULT ' + NodeSql(DefaultClause);
 end;
 
 { TSqlSynAddDomainConstraintAction }
 
 procedure TSqlSynAddDomainConstraintAction.PropagateNameUp;
 begin
-  Assert(false);
-  //TODO - write this.
+  Assert(not Assigned(Name));
+  Name := Constraint.Name.DeepClone as TSqlSynIdent;
+  if Assigned(Name) then
+    InsertHeadChild(Name);
+end;
+
+function TSqlSynAddDomainConstraintAction.TreeAsText: string;
+begin
+  result := 'ADD ' + NodeSql(Constraint);
+end;
+
+{ TSqlSynDropDomainConstraint }
+
+function TSqlSynDropDomainConstraint.TreeAsText: string;
+begin
+  result := 'DROP CONSTRAINT ' + NodeSql(Name);
+end;
+
+{ TSqlSynDmlCursor }
+
+function TSqlSynDmlCursor.TreeAsText: string;
+begin
+  case DmlCursorType of
+    sdcOpen: result := 'OPEN ' + NodeSql(CursorName);
+    sdcClose: result := 'CLOSE ' + NodeSql(CursorName);
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSynDmlCursorFetch }
+
+function TSqlSynDmlCursorFetch.TreeAsText: string;
+begin
+  result := 'FETCH ' + OptSql('', Orientation, ' FROM ') + NodeSql(CursorName)
+    + ' INTO ' + NodeSql(FetchTarget);
+end;
+
+{ TSqlSynFetchOrientation }
+
+function TSqlSynFetchOrientation.TreeAsText: string;
+begin
+  case FetchOrientDir of
+    sfdNext: result := 'NEXT';
+    sfdPrior: result := 'PRIOR';
+    sfdFirst: result := 'FIRST';
+    sfdLast: result := 'LAST';
+    sfdAbsolute: result := 'ABSOLUTE ' + ValueSpecSql(ValSpec);
+    sfdRelative: result := 'RELATIVE ' + ValueSpecSql(ValSpec);
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSynDmlSelectToTarget }
+
+function TSqlSynDmlSelectToTarget.TreeAsText: string;
+var
+  Q: TSqlSynQuerySelect;
+begin
+  if SelectExpr is TSqlSynQuerySelect then
+  begin
+    Q := SelectExpr as TSqlSynQuerySelect;
+    result := Q.SelectHeadSql + ' INTO ' + NodeSql(TargetList) + Q.TableExprSql;
+  end
+  else
+    result := NodeSql(SelectExpr);
+end;
+
+{ TSqlSynDmlDeletePositioned }
+
+function TSqlSynDmlDeletePositioned.TreeAsText: string;
+begin
+  result := 'DELETE FROM ' + NodeSql(Table) + ' WHERE CURRENT OF ' + NodeSql(CursorName);
+end;
+
+{ TSqlSynDmlDeleteSearched }
+
+function TSqlSynDmlDeleteSearched.TreeAsText: string;
+begin
+  result := 'DELETE FROM ' + NodeSql(Table) + OptSql(' WHERE ', Where);
+end;
+
+{ TSqlSynDmlInsert }
+
+function TSqlSynDmlInsert.TreeAsText: string;
+begin
+  result := 'INSERT INTO ' + NodeSql(Table) + ' ';
+  if Assigned(Query) then
+    result := result + OptSql('(', ColList, ') ') + Query.TreeAsText
+  else
+    result := result + 'DEFAULT VALUES';
+end;
+
+{ TSqlSynDmlCursorUpdate }
+
+function TSqlSynDmlCursorUpdate.TreeAsText: string;
+begin
+  result := 'UPDATE ' + NodeSql(Table) + ' SET ' + NodeSql(SetClauseList)
+    + ' WHERE CURRENT OF ' + NodeSql(CursorName);
+end;
+
+{ TSqlSynDmlSetClause }
+
+function TSqlSynDmlSetClause.TreeAsText: string;
+begin
+  result := NodeSql(ColName) + ' = ' + NodeSql(UpdateSource);
+end;
+
+{ TSqlSymDmlUpdateSearched }
+
+function TSqlSymDmlUpdateSearched.TreeAsText: string;
+begin
+  result := 'UPDATE ' + NodeSql(Table) + ' SET ' + NodeSql(SetClauseList)
+    + OptSql(' WHERE ', WhereClause);
+end;
+
+{ TSqlSynSetTransactionStatement }
+
+function TSqlSynSetTransactionStatement.TreeAsText: string;
+begin
+  result := 'SET TRANSACTION ' + NodeSql(ModeList);
+end;
+
+{ TTransactionMode }
+
+function TTransactionMode.TreeAsText: string;
+begin
+  case ModeType of
+    tmtIsolation:
+    begin
+      result := 'ISOLATION LEVEL ';
+      case IsoVal of
+        tivReadUncommited: result := result + 'READ UNCOMMITTED';
+        tivReadComitted: result := result + 'READ COMMITTED';
+        tivReadRepeatable: result := result + 'REPEATABLE READ';
+        tivSnapshot: result := result + 'SNAPSHOT';
+        tivSerializable: result := result + 'SERIALIZABLE';
+      end;
+    end;
+    tmtAccessType:
+      if RWVal = trwReadOnly then
+        result := 'READ ONLY'
+      else
+        result := 'READ WRITE';
+    tmtDiagnosticSize:
+      result := 'DIAGNOSTICS SIZE ' + ValueSpecSql(DiagSize);
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSynSetConstraintsModeStatement }
+
+function TSqlSynSetConstraintsModeStatement.TreeAsText: string;
+begin
+  result := 'SET CONSTRAINTS ';
+  if Assigned(ConstraintNameList) then
+    result := result + ConstraintNameList.TreeAsText
+  else
+    result := result + 'ALL';
+  if Immediate then
+    result := result + ' IMMEDIATE'
+  else
+    result := result + ' DEFERRED';
+end;
+
+{ TSqlSynCommitRollbackStatement }
+
+function TSqlSynCommitRollbackStatement.TreeAsText: string;
+begin
+  if Commit then
+    result := 'COMMIT'
+  else
+    result := 'ROLLBACK';
+end;
+
+{ TSqlSynConnectStatement }
+
+function TSqlSynConnectStatement.TreeAsText: string;
+begin
+  if MiscStatementType = smstSetConnection then
+  begin
+    if Assigned(ConnectionName) then
+      result := 'SET CONNECTION ' + ValueSpecSql(ConnectionName)
+    else
+      result := 'SET CONNECTION DEFAULT';
+  end
+  else if Assigned(ServerName) then
+  begin
+    result := 'CONNECT TO ' + ValueSpecSql(ServerName);
+    if Assigned(ConnectionName) then
+      result := result + ' AS ' + ValueSpecSql(ConnectionName);
+    if Assigned(UserName) then
+      result := result + ' USER ' + ValueSpecSql(UserName);
+  end
+  else
+    result := 'CONNECT TO DEFAULT';
+end;
+
+{ TSqlSynDisconnectStatement }
+
+function TSqlSynDisconnectStatement.TreeAsText: string;
+begin
+  case Conns of
+    ssdDefault: result := 'DISCONNECT DEFAULT';
+    ssdAll: result := 'DISCONNECT ALL';
+    ssdCurrent: result := 'DISCONNECT CURRENT';
+    ssdSpecified: result := 'DISCONNECT ' + ValueSpecSql(ConnectionName);
+  else
+    result := '';
+  end;
+end;
+
+{ TSqlSynSessionSetStatement }
+
+function TSqlSynSessionSetStatement.TreeAsText: string;
+begin
+  case SessionSetType of
+    ssstCatalog: result := 'SET CATALOG ';
+    ssstSchema: result := 'SET SCHEMA ';
+    ssstNames: result := 'SET NAMES ';
+    ssstAuth: result := 'SET SESSION AUTHORIZATION ';
+  else
+    result := 'SET ';
+  end;
+  result := result + NodeSql(ValueSpec);
 end;
 
 end.

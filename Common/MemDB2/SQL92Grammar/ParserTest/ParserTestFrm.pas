@@ -28,15 +28,27 @@ interface
 uses
   System.SysUtils, System.Types, System.UITypes, System.Rtti, System.Classes,
   System.Variants, FMX.Types, FMX.Controls, FMX.Forms, FMX.Dialogs,
-  FMX.StdCtrls, FMX.Layouts, FMX.Memo;
+  FMX.StdCtrls, FMX.Layouts, FMX.Memo, FMX.TreeView, SQL92Nodes;
 
 type
   TForm1 = class(TForm)
     TestLexer: TButton;
-    Memo1: TMemo;
+    OutputMemo: TMemo;
+    InputMemo: TMemo;
+    OutputTree: TTreeView;
+    MemoPanel: TPanel;
+    InputPanel: TPanel;
+    Splitter1: TSplitter;
+    Splitter2: TSplitter;
+    FromFileBtn: TButton;
+    FromTxtBtn: TButton;
     procedure TestLexerClick(Sender: TObject);
+    procedure FromFileBtnClick(Sender: TObject);
+    procedure FromTxtBtnClick(Sender: TObject);
   private
     { Private declarations }
+    procedure SQLNodesToView(Node: TSqlSynNode);
+    procedure ParseAndPopulate(InStream: TStream);
   public
     { Public declarations }
   end;
@@ -48,7 +60,109 @@ implementation
 
 {$R *.fmx}
 
-uses SQL92Grammar_lexer, lexlib_oo;
+uses SQL92Grammar_lexer, lexlib_oo, SQL92Grammar_parser;
+
+procedure TForm1.SQLNodesToView(Node: TSqlSynNode);
+
+  procedure AddNode(Node:TSqlSynNode; TreeParent: TTreeViewItem);
+  var
+    TNode: TTreeViewItem;
+    CNode: TSqlSynNode;
+  begin
+    if Assigned(Node) then
+    begin
+      TNode := TTreeVIewItem.Create(OutputTree);
+      TNode.Text := Node.AsText;
+      if not Assigned(TreeParent) then
+        OutputTree.AddObject(TNode)
+      else
+        TreeParent.AddObject(TNode);
+      CNode := Node.FirstChild;
+      while Assigned(CNode) do
+      begin
+        AddNode(CNode, TNode);
+        CNode := CNode.NextSibling;
+      end;
+    end;
+  end;
+
+begin
+  OutputTree.Clear;
+  AddNode(Node, nil);
+end;
+
+procedure TForm1.ParseAndPopulate(InStream: TStream);
+var
+  P: SQL92GrammarParser;
+  OutStream: TMemoryStream;
+  Pos: int64;
+  PRet: integer;
+begin
+  P := SQL92GrammarParser.Create;
+  try
+    P.Lexer.yyinput := InStream;
+    Pos := P.Lexer.yyinput.Position;
+    P.Lexer.yyoutput := TMemoryStream.Create;
+
+    PRet := P.WrappedParse;
+    P.Lexer.yyoutput.Seek(0, soFromBeginning);
+    OutputMemo.Lines.Clear;
+    if (PRet = 0) then
+    begin
+      SQLNodesToView(P.ParseResult);
+      OutputMemo.Lines.Add(P.ParseResult.TreeAsText);
+    end
+    else
+    begin
+      OutputMemo.Lines.LoadFromStream(P.Lexer.yyoutput);
+      OutputTree.Clear;
+    end;
+  finally
+    P.Lexer.yyinput.Seek(Pos, soFromBeginning);
+    P.Lexer.yyinput := nil;
+    P.Free;
+  end;
+end;
+
+procedure TForm1.FromFileBtnClick(Sender: TObject);
+var
+  FS: TFileStream;
+  FileName: string;
+  OD: TOpenDialog;
+
+begin
+  OD := TOpenDialog.Create(self);
+  try
+    if OD.Execute then
+    begin
+      FileName := OD.FileName;
+      FS := TFileStream.Create(FileName, fmOpenRead);
+      try
+        InputMemo.Lines.LoadFromStream(FS);
+        Fs.Seek(0, soFromBeginning);
+        ParseAndPopulate(FS);
+      finally
+        FS.Free;
+      end;
+    end;
+  finally
+    OD.Free;
+  end;
+end;
+
+procedure TForm1.FromTxtBtnClick(Sender: TObject);
+var
+  MS: TMemoryStream;
+begin
+  MS := TMemoryStream.Create;
+  try
+    InputMemo.Lines.SaveToStream(MS);
+    MS.Seek(0, soFromBeginning);
+    ParseAndPopulate(MS);
+  finally
+    MS.Free;
+  end;
+end;
 
 procedure TForm1.TestLexerClick(Sender: TObject);
 const
@@ -61,11 +175,12 @@ var
   ret: integer;
   SillyInput: System.Text;
   TestString: string;
-  Dummy: integer;
   Lexer: SQL92GrammarLexer;
 begin
+  InputMemo.Lines.Clear;
+  OutputMemo.Lines.Clear;
+  OutputTree.Clear;
   TestString := TEST_STRING;
-  Dummy := IoResult;
   System.assign(SillyInput, TEST_LOCATION);
   SetTextCodePage(SillyInput, 1252);
   rewrite(SillyInput);
@@ -77,7 +192,7 @@ begin
     Lexer.yyinput := TFileStream.Create(TEST_LOCATION, fmOpenRead);
     repeat
       ret := Lexer.yylex;
-      Memo1.Lines.Add('Got a token: ' + Lexer.TokenName(ret) + '(' + Lexer.yytext + ')');
+      OutputMemo.Lines.Add('Got a token: ' + Lexer.TokenName(ret) + '(' + Lexer.yytext + ')');
     until ret = 0;
   finally
     Lexer.Free;
