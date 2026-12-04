@@ -112,10 +112,10 @@ type
       var Deleted: boolean;
       var Null: boolean);
   public
-    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext); virtual; abstract;
-    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; Ctxt: TTXLocalContext); virtual; abstract;
-    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext); virtual; abstract;
-    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext); virtual; abstract;
+    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); virtual; abstract;
+    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); virtual; abstract;
+    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails); virtual; abstract;
+    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails); virtual; abstract;
 
     //In order of operation from one consistent state to another:
     //Check no A/B buffered changes. (Possibly debug only).
@@ -126,7 +126,7 @@ type
     function AnyChanges(const Tid: TTransactionId; Ctxt: TTXLocalContext): boolean; virtual; abstract;
 
     //Check A/B buffered changes consistent and logical (and/or atomic) before commit.
-    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); virtual; abstract;
+    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); virtual; abstract;
     //Save to journal / Make the changes.
     procedure Commit(const TId: TTransactionId; Phase: TMemDBCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); virtual; abstract;
     //Rollback changes, possibly promptly or delayed.
@@ -341,8 +341,8 @@ type
 
     //From Journal, and/or initial creation, have "direct set" functions.
     procedure ToJournalPinnedMB(const Tid: TTransactionId; Stream: TStream;
-                              Cur, Next: TMemDBStreamable);
-    procedure ToScratchPinnedMB(Stream: TStream; Cur: TMemDBStreamable);
+                              Cur, Next: TMemDBStreamable; const Compat: TMemDBCompatOptions);
+    procedure ToScratchPinnedMB(Stream: TStream; Cur: TMemDBStreamable; const Compat: TMemDBCompatOptions);
 
     procedure RequestChangeInternal(const Tid: TTransactionId; DupType: TBufCloneType; MinIso: TMDBIsolationLevel);
 
@@ -377,15 +377,15 @@ type
 
     //The "To" functions need to stream atomically from some point in time,
     //even if (currently) these things will be serialised under a commit lock.
-    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);override;
-    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);override;
+    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);override;
+    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);override;
 
     //With the "From" functions, we can be sure re-play is single threaded,
     //and serial.
-    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);override;
-    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext);override;
+    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);override;
+    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);override;
 
-    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
+    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); override;
     procedure Commit(const TId: TTransactionId; Phase: TMemDBCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
     procedure Rollback(const TId: TTransactionId; Phase: TMemDBRollbackPhase;  Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
 
@@ -1012,7 +1012,7 @@ begin
       Data := FListCreateClass.Create;
     end;
     mstTableMetadataStart: Data := TMemTableMetadataItem.Create;
-    mstFKMetadataStart: Data := TMemForeignKeyMetadataItem.Create;
+    mstFKMetadataStart, mstFKMetadataStart2: Data := TMemForeignKeyMetadataItem.Create;
   else
     raise EMemDBException.Create(S_DBL_BUF_LOOKAHEAD_FAILED + IntToStr(Ord(Tag)));
   end;
@@ -1281,7 +1281,7 @@ begin
   InvalidateCachedCur(Tid);
 end;
 
-procedure TMemDBMultiBuffered.PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext);
+procedure TMemDBMultiBuffered.PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   Cur, Nxt: PMemDbMultiItem;
   Pin: PMemDbPinnedItem;
@@ -2068,7 +2068,7 @@ begin
   inherited;
 end;
 
-procedure TMemDbMultiBuffered.ToJournal(const Tid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDbMultiBuffered.ToJournal(const Tid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   Cur, Nxt: PMemDbMultiItem;
   Current, Next: TMemDbStreamable;
@@ -2092,11 +2092,11 @@ begin
   finally
     UnlockSelf;
   end;
-  ToJournalPinnedMB(Tid, Stream, Current, Next);
+  ToJournalPinnedMB(Tid, Stream, Current, Next, Compat);
 end;
 
 procedure TMemDBMultiBuffered.ToJournalPinnedMB(const Tid: TTransactionId; Stream: TStream;
-                          Cur, Next: TMemDBStreamable);
+                          Cur, Next: TMemDBStreamable; const Compat: TMemDBCompatOptions);
 var
   Added,Changed,Deleted, Null: boolean;
 begin
@@ -2109,7 +2109,7 @@ begin
     Assert(not (Next is TMemDeleteSentinel));
     Assert(Added);
     WrStreamChangeType(Stream, mctAdd);
-    Next.ToStream(Stream);
+    Next.ToStream(Stream, Compat);
   end
   else
   begin
@@ -2117,40 +2117,40 @@ begin
     begin
       Assert(Deleted);
       WrStreamChangeType(Stream, mctDelete);
-      Cur.ToStream(Stream);
+      Cur.ToStream(Stream, Compat);
     end
     else
     begin
       Assert(Changed);
       WrStreamChangeType(Stream, mctChange);
-      Cur.ToStream(Stream);
-      Next.ToStream(Stream);
+      Cur.ToStream(Stream, Compat);
+      Next.ToStream(Stream, Compat);
     end;
   end;
   WrTag(Stream, mstDblBufferedEnd);
 end;
 
-procedure TMemDBMultiBuffered.ToScratch(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBMultiBuffered.ToScratch(const PseudoTid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   Current: TMemDbStreamable;
 begin
   inherited;
   Current := GetCurForToScratch(PseudoTid, Ctxt);
-  ToScratchPinnedMB(Stream, Current);
+  ToScratchPinnedMB(Stream, Current, Compat);
 end;
 
-procedure TMemDbMultiBuffered.ToScratchPinnedMB(Stream: TStream; Cur: TMemDBStreamable);
+procedure TMemDbMultiBuffered.ToScratchPinnedMB(Stream: TStream; Cur: TMemDBStreamable; const Compat: TMemDBCompatOptions);
 begin
   Assert(AssignedNotSentinel(Cur));
   WrTag(Stream, mstDblBufferedStart);
   WrStreamChangeType(Stream, mctAdd);
-  Cur.ToStream(Stream);
+  Cur.ToStream(Stream, Compat);
   WrTag(Stream, mstDblBufferedEnd);
 end;
 
 //With the "From" functions, we can be sure re-play is single threaded,
 //and serial.
-procedure TMemDBMultiBuffered.FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBMultiBuffered.FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);
 var
   ChangeType: TMDBChangeType;
   Next:TMemDBStreamable;
@@ -2171,18 +2171,18 @@ begin
         raise EMemDBException.Create(S_JOURNAL_REPLAY_INCONSISTENT);
       LookaheadHelper(PseudoTid, Stream);
       Next := GetNext(PseudoTid);
-      Next.FromStream(Stream);
+      Next.FromStream(Stream, ReplayDets);
     end;
     mctChange, mctDelete:
     begin
       if not Assigned(Cur) then
         raise EMemDBException.Create(S_JOURNAL_REPLAY_INCONSISTENT);
-      Cur.CheckSameAsStream(Stream);
+      Cur.CheckSameAsStream(Stream, ReplayDets);
       if ChangeType = mctChange then
       begin
         LookaheadHelper(PseudoTid, Stream);
         Next := GetNext(PseudoTid);
-        Next.FromStream(Stream);
+        Next.FromStream(Stream, ReplayDets);
       end
       else //mctDelete
         Delete(PseudoTid);
@@ -2193,7 +2193,7 @@ begin
   ExpectTag(Stream, mstDblBufferedEnd);
 end;
 
-procedure TMemDbMultiBuffered.FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext);
+procedure TMemDbMultiBuffered.FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);
 var
   ChangeType: TMDBChangeType;
   Cur, Next: TMemDBStreamable;
@@ -2214,7 +2214,7 @@ begin
       //Expect transaction reason is always mtrReplayFromScratch
       LookaheadHelper(PseudoTid, Stream);
       Next := GetNext(PseudoTid);
-      Next.FromStream(Stream);
+      Next.FromStream(Stream, ReplayDets);
     end;
   else
     raise EMemDBException.Create(S_JOURNAL_REPLAY_CHANGETYPE_DISAGREES);

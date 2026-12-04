@@ -47,6 +47,8 @@ type
   TMemDBAPI = class
 {$ENDIF}
   protected
+    FApiOpts: TMemDBCompatOptions;
+
     FAssociatedTransaction: TObject;
     FInterfacedObject: TMemDBAPIInterfacedObject;
     //Yes, you can attempt all write operations as write-shared...
@@ -56,6 +58,7 @@ type
     //the requested interface.
     function GetApiObject(ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBAPI;
   public
+    procedure SetCompatOptions(const Opts: TMemDBCompatOptions); virtual;
     destructor Destroy; override;
   end;
 
@@ -120,10 +123,10 @@ type
     function CheckFormatAgainstMetaDefs(const Tid: TTransactionId; AB: TAbSelType; MetaFieldDefs: TMemStreamableList; PinReason: TPinReason): boolean;
     class function StaticCheckFormatAgainstMetaDefs(Data: TMemDBStreamable; MetaFieldDefs: TMemStreamableList): boolean;
 
-    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);override;
-    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);override;
-    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);override;
-    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext);override;
+    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);override;
+    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);override;
+    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);override;
+    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);override;
 
     procedure RemoveFromLocalIndex(TidLocal: TTidLocal; Index: TMemDbIndexGeneric; var ListTmp: TList);
     procedure RemoveFromLocalIndices(TidLocal: TTidLocal);
@@ -153,7 +156,7 @@ type
     procedure InvalidateCachedCur(const Tid: TTransactionId); override;
     procedure InvalidateCachedNxtTid(const Tid: TTransactionId); override;
   public
-    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
+    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); override;
     procedure Init(const Tid: TTransactionId; Parent: TObject; Name:string; DSName: boolean); override;
   end;
 
@@ -200,8 +203,8 @@ type
 
     procedure SizeHint(const Tid: TTransactionId; var SizeHint: TDBSizeHint); virtual;
     procedure StartTransaction(const Tid: TTransactionId; Ctxt: TTXLocalContext); virtual;
-    procedure Prepare(const Tid: TTransactionId; Opts:TOptimizeSet; FromScratch: boolean; Ctxt: TTXLocalContext); virtual;
-    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
+    procedure Prepare(const Tid: TTransactionId; Opts:TOptimizeSet; FromScratch: boolean; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); virtual;
+    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); override;
     procedure Commit(const TId: TTransactionId; Phase: TMemDBCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
     procedure Rollback(const TId: TTransactionId; Phase: TMemDBRollbackPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
 
@@ -226,6 +229,8 @@ type
     Tid: TTransactionId;
     Ctxt: TTXLocalContext;
     Opts: TOptimizeSet;
+    Reindex: boolean; //strictness criteria changed.
+    StrictMatch: boolean; //strict match
     TableReferring, TableReferred: TMemDbTablePersistent;
     IndexDefReferring, IndexDefReferred: TMemIndexDef;
     FieldDefsReferring, FieldDefsReferred: TMemFieldDefs;
@@ -260,11 +265,11 @@ type
     function AnyChangesForTid(const Tid: TTransactionId; Ctxt: TTXLocalContext): boolean; override;
 
     procedure SizeHint(const Tid: TTransactionId; var SizeHint: TDBSizeHint); override;
-    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
-    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);override;
-    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);override;
-    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);override;
-    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext);override;
+    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); override;
+    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);override;
+    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);override;
+    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);override;
+    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);override;
 
     procedure CheckAPITableDelete(const Tid: TTransactionId; TableName: string);
     procedure CheckAPIIndexDelete(const Tid: TTransactionId; IsoDeterminedTableName, IndexName: string);
@@ -371,7 +376,7 @@ type
 
     procedure CheckTableRowCount;
     procedure CheckChangedRowStructure;
-    procedure RowLocalPreCommit(Opts: TOptimizeSet);
+    procedure RowLocalPreCommit(Opts: TOptimizeSet; const Compat: TMemDBCompatOptions);
 
     procedure InitialUpdate;
     procedure UpdateNHelpers;
@@ -386,13 +391,13 @@ type
 
     function ChangedRowCount: Int64;
 
-    procedure ToJournal(Stream: TStream);
-    procedure ToScratchSynchronous(Stream: TStream; Ctxt: TTXLocalContext);
-    procedure ToScratchAsynchronous(Stream: TStream; Ctxt: TTXLocalContext);
-    procedure FromJournal(Stream: TStream);
-    procedure FromScratch(Stream: TStream; Opts:TOptimizeSet);
+    procedure ToJournal(Stream: TStream; const Compat: TMemDBCompatOptions);
+    procedure ToScratchSynchronous(Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
+    procedure ToScratchAsynchronous(Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
+    procedure FromJournal(Stream: TStream; const ReplayDets: TMemDBJournalReplayDetails);
+    procedure FromScratch(Stream: TStream; Opts:TOptimizeSet; const ReplayDets: TMemDBJournalReplayDetails);
 
-    procedure PreCommit(Opts: TOptimizeSet);
+    procedure PreCommit(Opts: TOptimizeSet;  const Compat: TMemDBCompatOptions);
     procedure Commit;
     procedure Rollback;
 
@@ -410,9 +415,9 @@ type
     function ThrottleBuildValidateInternalIndexParallel(Ref1, Ref2: pointer): pointer;
     function BuildValidateNewIndexParallel(Ref1, Ref2: pointer): pointer;
     function BuildValidateInternalIndexParallel(Ref1, Ref2: pointer): pointer;
-    procedure BuildValidateNewIndexesCommon(LocalIter: boolean; Opts:TOptimizeSet);
-    procedure BuildValidateNewIndexesOutsideCommitLock(Opts:TOptimizeSet);
-    procedure BuildValidateNewIndexesInsideCommitLock(Opts:TOptimizeSet);
+    procedure BuildValidateNewIndexesCommon(LocalIter: boolean; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions);
+    procedure BuildValidateNewIndexesOutsideCommitLock(Opts:TOptimizeSet; const Compat: TMemDBCompatOptions);
+    procedure BuildValidateNewIndexesInsideCommitLock(Opts:TOptimizeSet; const Compat: TMemDBCompatOptions);
 
     procedure RowCPTidHandle(Sender: TObject; const Update: TTidUpdate);
 
@@ -583,14 +588,14 @@ type
 
     procedure SizeHint(const Tid: TTransactionId; var SizeHint: TDBSizeHint); override;
     procedure StartTransaction(const Tid: TTRansactionId; Ctxt: TTXLocalContext); override;
-    procedure Prepare(const Tid: TTransactionId; Opts:TOptimizeSet; FromScratch: boolean; Ctxt: TTXLocalContext); override;
+    procedure Prepare(const Tid: TTransactionId; Opts:TOptimizeSet; FromScratch: boolean; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); override;
 
-    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext); override;
-    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; Ctxt: TTXLocalContext); override;
-    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext); override;
-    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
+    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); override;
+    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); override;
+    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails); override;
+    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails); override;
 
-    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
+    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); override;
     procedure Commit(const TId: TTransactionId; Phase: TMemDBCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
     procedure Rollback(const TId: TTransactionId; Phase: TMemDBRollbackPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
 
@@ -655,13 +660,13 @@ type
     procedure SizeHint(const Tid: TTransactionId; var SizeHint: TDBSizeHint; Ctxt: TTXLocalContext); virtual;
 
     function PrepareParallel(Ref1, Ref2: pointer):pointer;
-    procedure Prepare(const Tid: TTransactionId; Opts:TOptimizeSet; FromScratch: boolean; Ctxt: TTXLocalContext); virtual;
+    procedure Prepare(const Tid: TTransactionId; Opts:TOptimizeSet; FromScratch: boolean; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); virtual;
     procedure StartTransaction(const Tid: TTRansactionId; Ctxt: TTXLocalContext); virtual;
 
-    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext); override;
-    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; Ctxt: TTXLocalContext); override;
-    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext); override;
-    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
+    procedure ToJournal(const Tid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); override;
+    procedure ToScratch(const PseudoTid:TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); override;
+    procedure FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails); override;
+    procedure FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails); override;
 
     function AnyChangesForTid(const TId: TTransactionId; Ctxt: TTXLocalContext): boolean; override;
     function AnyChanges(const Tid: TTransactionId; Ctxt: TTXLocalContext): boolean; override;
@@ -670,7 +675,7 @@ type
     function CommitParallel(Ref1, Ref2: pointer): pointer;
     function RollbackParallel(Ref1, Ref2: pointer): pointer;
 
-    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase;  Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
+    procedure PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase;  Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext); override;
     procedure Commit(const TId: TTransactionId; Phase: TMemDBCommitPhase;  Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
     procedure Rollback(const TId: TTransactionId; Phase: TMemDBRollbackPhase;  Opts:TOptimizeSet; Ctxt: TTXLocalContext); override;
 
@@ -805,7 +810,8 @@ const
   S_INDEXED_FIELD_CHANGED_TYPE = 'Can''t change field type if it is indexed.';
   S_INDEX_CHANGED_ATTRS = 'Index has changed attributes since created, not allowed.';
   S_INDEX_BAD_FIELD_TYPE = 'This type of field cannot be indexed (float or blob?)';
-  S_INDEX_CONSTRAINT_ZERO = 'Index attributes require fields not zero.';
+  S_INDEX_CONSTRAINT_ZERO = 'Index attributes require combination of fields not zero.';
+  S_INDEX_CONSTRAINT_NOT_NULL = 'Index attributes require fields not null.';
   S_INDEX_CONSTRAINT_UNIQUE = 'Index attributes require fields unique.';
   S_FROM_SCRATCH_REQUIRES_EMPTY_OBJ = 'Journal replay from scratch must start with empty objects.';
   S_INTERNAL_CHECKING_STRUCTURE = 'Internal error checking changed row structure';
@@ -828,6 +834,7 @@ const
   S_FK_INDEX_NOT_FOUND = 'Index not found checking foreign key relationship.';
   S_FK_INDEX_FIELD_INTERNAL = 'Internal error checking foreign keys: field/index rearrangement.';
   S_INDEX_FOR_FK_UNIQUE_ATTR = 'Index referenced by foreign key must have unique attr set.';
+  S_INDEX_REFERRED_FOR_FK_NOT_NULL_ATTR = 'Index referenced by foreign key must have not NULL attr set.';
   S_FK_INDEXES_DIFF_FIELDCOUNT = 'Indexes in foreign key must have same number of associated fields.';
   S_FK_FIELDS_DIFFERENT_TYPES = 'Fields in foreign key relationship must have same types.';
   S_FK_INTERNAL = 'Foreign key validation, internal error.';
@@ -970,7 +977,7 @@ begin
   if not Assigned(FieldList) then
     raise EMemDbInternalException.Create(S_FIELD_LIST_BAD_FOR_COLLATION);
   //Expect some fields, because this is for index traverse and validation.
-  FillChar(ZeroRec, sizeof(ZeroRec), 0);
+  ClearUninitRec(ZeroRec);
   result := true;
   for i := 0 to Pred(Length(AbsFieldOffsets)) do
   begin
@@ -980,6 +987,58 @@ begin
     FieldData := F as TMemFieldData;
     ZeroRec.FieldType := FieldData.FDataRec.FieldType;
     if not DataRecsSame(ZeroRec, FieldData.FDataRec) then
+    begin
+      result := false;
+      exit;
+    end;
+  end;
+end;
+
+function AnyFieldsNull(FieldList: TMemStreamableList;
+                       const AbsFieldOffsets: TFieldOffsets): boolean;
+var
+  i: integer;
+  F: TObject;
+  FieldData: TMemFieldData;
+
+begin
+  if not Assigned(FieldList) then
+    raise EMemDbInternalException.Create(S_FIELD_LIST_BAD_FOR_COLLATION);
+  //Expect some fields, because this is for index traverse and validation.
+  result := false;
+  for i := 0 to Pred(Length(AbsFieldOffsets)) do
+  begin
+    F := FieldList.Items[AbsFieldOffsets[i]];
+    if (not Assigned(F)) or (F is TMemDeleteSentinel) then
+      raise EMemDbInternalException.Create(S_EMPTY_FIELD_DATA_IN_INDEX_COLLATION);
+    FieldData := F as TMemFieldData;
+    if FieldData.FDataRec.Null then
+    begin
+      result := true;
+      exit;
+    end;
+  end;
+end;
+
+function AllFieldsNull(FieldList: TMemStreamableList;
+                       const AbsFieldOffsets: TFieldOffsets): boolean;
+var
+  i: integer;
+  F: TObject;
+  FieldData: TMemFieldData;
+
+begin
+  if not Assigned(FieldList) then
+    raise EMemDbInternalException.Create(S_FIELD_LIST_BAD_FOR_COLLATION);
+  //Expect some fields, because this is for index traverse and validation.
+  result := true;
+  for i := 0 to Pred(Length(AbsFieldOffsets)) do
+  begin
+    F := FieldList.Items[AbsFieldOffsets[i]];
+    if (not Assigned(F)) or (F is TMemDeleteSentinel) then
+      raise EMemDbInternalException.Create(S_EMPTY_FIELD_DATA_IN_INDEX_COLLATION);
+    FieldData := F as TMemFieldData;
+    if not FieldData.FDataRec.Null then
     begin
       result := false;
       exit;
@@ -1171,6 +1230,11 @@ begin
   if Assigned(FInterfacedObject) then
     FInterfacedObject.PutAPIObjectLocal(self);
   inherited;
+end;
+
+procedure TMemDBAPI.SetCompatOptions(const Opts: TMemDBCompatOptions);
+begin
+  Self.FApiOpts := Opts;
 end;
 
 { TMemDBAPIInterfacedObject }
@@ -1389,15 +1453,15 @@ begin
   //NOP.
 end;
 
-procedure TMemDBEntity.Prepare(const Tid: TTransactionId; Opts:TOptimizeSet; FromScratch: boolean; Ctxt: TTXLocalContext);
+procedure TMemDBEntity.Prepare(const Tid: TTransactionId; Opts:TOptimizeSet; FromScratch: boolean; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 begin
   //NOP.
 end;
 
-procedure TMemDBEntity.PreCommit(const TId: TTransactionId; Phase:TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext);
+procedure TMemDBEntity.PreCommit(const TId: TTransactionId; Phase:TMemDBPreCommitPhase; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 begin
   inherited;
-  FMetadata.PreCommit(Tid, Phase, Opts, Ctxt);
+  FMetadata.PreCommit(Tid, Phase, Opts, Compat, Ctxt);
   //Do not absolutely require atomic here.
   //Let tables / keys decide whether OK to proceed with metadata
   //changed behind our back.
@@ -1929,7 +1993,7 @@ begin
           // Fields can be renamed without any extra lower
           // level processing being required.
           if FieldDef1.FieldIndex <> FieldDef2.FieldIndex then
-            FFieldChangesets[i] := FFieldChangesets[i] + [fctChangedFieldNumber];
+            Include(FFieldChangesets[i], fctChangedFieldNumber);
         end
         else
           FFieldChangesets[i] := [fctAdded];
@@ -2014,7 +2078,7 @@ begin
               raise EMemDbInternalException.Create(S_INDEX_REARRANGE_BAD);
 
             if FieldDefs1[ff].FieldIndex <> FieldDefs2[ff].FieldIndex then
-              FIndexChangesets[i] := FIndexChangesets[i] + [ictChangedFieldNumber];
+              Include(FIndexChangesets[i], ictChangedFieldNumber);
           end;
         end
         else
@@ -2359,7 +2423,7 @@ begin
   result := FCPRows.Count;
 end;
 
-procedure TTidLocal.ToJournal(Stream: TStream);
+procedure TTidLocal.ToJournal(Stream: TStream; const Compat: TMemDBCompatOptions);
 var
   IRec: TItemRec;
   Row: TMemDBRow;
@@ -2371,14 +2435,14 @@ begin
     Row := IRec.Item as TMemDBRow;
     if Row.AnyChangesForTid(self.FTid, nil) then //Some Items are pinned not changed.
     begin
-      Row.ToJournal(self.FTid, Stream, nil);
+      Row.ToJournal(self.FTid, Stream, Compat, nil);
     end;
     FCPRows.GetAnotherItem(IRec);
   end;
   WrTag(Stream, mstIndexedListEnd);
 end;
 
-procedure TTidLocal.ToScratchAsynchronous(Stream: TStream; Ctxt: TTXLocalContext);
+procedure TTidLocal.ToScratchAsynchronous(Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   IRoot: TMemDBIndexGeneric;
   INode: TMemDbIndexLeafGeneric;
@@ -2411,14 +2475,14 @@ begin
       raise EMemDbInternalException.Create(S_ASYNC_CHECK_BAD_FORMAT);
 
     //Streams the data pinned above (GetCurForToScratch re-uses the pin).
-    Row.ToScratch(FTid, Stream, Ctxt);
+    Row.ToScratch(FTid, Stream, Compat, Ctxt);
 
     INode := IRoot.Locate(abCurrent, ptNext, INode);
   end;
   WrTag(Stream, mstIndexedListEnd);
 end;
 
-procedure TTidLocal.ToScratchSynchronous(Stream: TStream; Ctxt: TTXLocalContext);
+procedure TTidLocal.ToScratchSynchronous(Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   IRec: TItemRec;
   Row: TMemDBRow;
@@ -2433,7 +2497,7 @@ begin
       Row := IRec.Item as TMemDBRow;
       Cur := Row.GetCurUnderCommitLock;
       if Assigned(Cur) then
-        Row.ToScratch(self.FTid, Stream, Ctxt);
+        Row.ToScratch(self.FTid, Stream, Compat, Ctxt);
       FParentTable.FMasterRowList.GetAnotherItem(IRec);
     end;
   finally
@@ -2509,7 +2573,7 @@ begin
   Stream.Seek(Pos, TSeekOrigin.soBeginning);
 end;
 
-procedure TTidLocal.FromJournal(Stream: TStream);
+procedure TTidLocal.FromJournal(Stream: TStream; const ReplayDets: TMemDBJournalReplayDetails);
 var
   Row: TMemDBRow;
   Created: boolean;
@@ -2518,7 +2582,7 @@ begin
   Row := LookaheadHelper(Stream, false, Created);
   while Assigned(Row) do
   begin
-    Row.FromJournal(FTid, Stream, nil);
+    Row.FromJournal(FTid, Stream, nil, ReplayDets);
     if Created then
       Row.FProxy.Release;
     Row := LookaheadHelper(Stream, false, Created);
@@ -2526,7 +2590,7 @@ begin
   ExpectTag(Stream, mstIndexedListEnd);
 end;
 
-procedure TTidLocal.FromScratch(Stream: TStream; Opts:TOptimizeSet);
+procedure TTidLocal.FromScratch(Stream: TStream; Opts:TOptimizeSet; const ReplayDets: TMemDBJournalReplayDetails);
 var
   Row: TMemDBRow;
   Created: boolean;
@@ -2537,7 +2601,7 @@ begin
   begin
     //Row DCP handler, Row CPTid handler handle reffing, and
     //all insertion except master list.
-    Row.FromScratch(FTid, Stream, Opts, nil);
+    Row.FromScratch(FTid, Stream, Opts, nil, ReplayDets);
     if Created then
       Row.FProxy.Release;
     Row := LookaheadHelper(Stream, true, Created);
@@ -2682,6 +2746,7 @@ type
   TBuildValidateIdxParallelContext = record
     LocalIter: boolean;
     Opts: TOptimizeSet;
+    Compat: TMemDBCompatOptions;
   end;
   PBuildValidateIdxParallelContext = ^TBuildValidateIdxParallelContext;
 
@@ -2859,7 +2924,7 @@ begin
     end;
 
     //Now validate the entire index if applicable.
-    if IDef.IndexAttrs * [iaUnique , iaNotEmpty] <> [] then
+    if IDef.IndexAttrs * [iaUnique, iaNotZero, iaNotNull] <> [] then
     begin
       ValINode := NewIndex.Locate(abCurrent, ptFirst, nil);
       while Assigned(ValINode) do
@@ -2884,12 +2949,17 @@ begin
         //CurFields assigned.
 
         //OK, how do we get the subset of fields required for the index?
-        if IDef.IndexAttrs * [iaNotEmpty] <> [] then
+        if iaNotZero in IDef.IndexAttrs then
         begin
           if AllFieldsZero(CurFields, CheckOffsets) then
             raise EMemDBConsistencyException.Create(S_INDEX_CONSTRAINT_ZERO);
         end;
-        if (IDef.IndexAttrs * [iaUnique] <> []) and Assigned(PrevFields) then
+        if iaNotNull in IDef.IndexAttrs then
+        begin
+          if AnyFieldsNull(CurFields, CheckOffsets) then
+            raise EMemDBConsistencyException.Create(S_INDEX_CONSTRAINT_NOT_NULL);
+        end;
+        if (iaUnique in IDef.IndexAttrs) and Assigned(PrevFields) then
         begin
           //Do we expect sparseness to always be the same for the different rows?
           //Sparse if table format change, else compact, and we're supposed to
@@ -2898,7 +2968,10 @@ begin
             raise EMemDbInternalException.Create(S_SPARSENESS_DIFFERS_CHECKING_INDEX);
           //We could handle such cases, but do not expect them.
           if SameLayoutFieldsSame(CurFields, PrevFields, CheckOffsets) then
-            raise EMemDBConsistencyException.Create(S_INDEX_CONSTRAINT_UNIQUE);
+          begin
+            if not AnyFieldsNull(CurFields, CheckOffsets) then
+              raise EMemDBConsistencyException.Create(S_INDEX_CONSTRAINT_UNIQUE);
+          end;
         end;
 
         PrevFields := CurFields;
@@ -3047,7 +3120,7 @@ begin
   end;
 end;
 
-procedure TTidLocal.BuildValidateNewIndexesCommon(LocalIter: boolean; Opts:TOptimizeSet);
+procedure TTidLocal.BuildValidateNewIndexesCommon(LocalIter: boolean; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions);
 var
   NewBuild: TReffedList;
   i: integer;
@@ -3071,6 +3144,7 @@ begin
   NewBuild := nil;
   UIdxContext.LocalIter := LocalIter;
   UIdxContext.Opts := Opts;
+  UIdxContext.Compat := Compat;
 
   //Re-asses opts, depending on how many indexes we actually need to build
   //in parallel.
@@ -3084,7 +3158,7 @@ begin
     Inc(PCount);
 
   if PCount <= 1 then
-    Opts := Opts - [optIndexBuildParallel];
+    Exclude(Opts, optIndexBuildParallel);
   PCount := 0;
   //Opt re-assesment done.
 
@@ -3166,14 +3240,14 @@ begin
   end
 end;
 
-procedure TTidLocal.BuildValidateNewIndexesOutsideCommitLock(Opts:TOptimizeSet);
+procedure TTidLocal.BuildValidateNewIndexesOutsideCommitLock(Opts:TOptimizeSet; const Compat: TMemDBCompatOptions);
 begin
-  BuildValidateNewIndexesCommon(true, Opts);
+  BuildValidateNewIndexesCommon(true, Opts, Compat);
 end;
 
-procedure TTidLocal.BuildValidateNewIndexesInsideCommitLock(Opts:TOptimizeSet);
+procedure TTidLocal.BuildValidateNewIndexesInsideCommitLock(Opts:TOptimizeSet; const Compat: TMemDBCompatOptions);
 begin
-  BuildValidateNewIndexesCommon(false, Opts);
+  BuildValidateNewIndexesCommon(false, Opts, Compat);
 end;
 
 function TTidLocal.GetIPinForIndex(Row: TMemDBRow; Index: TMemDbIndexGeneric; IndexSel: TAbSelType; var IPinListTmp: TList): PMemDbIndexPin;
@@ -3392,7 +3466,7 @@ begin
   //OK, index modified. Now for some validation.
 
   CCDef := CC.IndexDefs[i] as TMemIndexDef;
-  if CCDef.IndexAttrs * [iaUnique, iaNotEmpty] <> [] then
+  if CCDef.IndexAttrs * [iaUnique, iaNotZero, iaNotNull] <> [] then
   begin
     FieldDefs := FParentTable.FieldsByNames(CurrentBufSelector, CCDef.FieldArray, SparseOffsets, pinFinalCheck);
 
@@ -3436,13 +3510,18 @@ begin
             CurFields := Cur as TMemRowFields;
             //We've checked compact, sparse offsets all the same.
 
-            if CCDef.IndexAttrs * [iaNotEmpty] <> [] then
+            if iaNotZero in CCDef.IndexAttrs then
             begin
               if AllFieldsZero(CurFields, CompactOffsets) then
                 raise EMemDBConsistencyException.Create(S_INDEX_CONSTRAINT_ZERO);
             end;
+            if iaNotNull in CCDef.IndexAttrs then
+            begin
+              if AnyFieldsNull(CurFields, CompactOffsets) then
+                raise EMemDBConsistencyException.Create(S_INDEX_CONSTRAINT_NOT_NULL);
+            end;
 
-            if CCDef.IndexAttrs * [iaUnique] <> [] then
+            if iaUnique in CCDef.IndexAttrs then
             begin
               Assert(ptPrevious = Succ(ptNext));
               for Pos := ptNext to ptPrevious do
@@ -3467,7 +3546,10 @@ begin
                 if Assigned(OtherFields) then
                 begin
                   if SameLayoutFieldsSame(CurFields, OtherFields, CompactOffsets) then
+                  begin
+                    if not (AnyFieldsNull(CurFields, CompactOffsets)) then
                     raise EMemDBConsistencyException.Create(S_INDEX_CONSTRAINT_UNIQUE);
+                  end;
                 end;
               end; //Next/prev check.
             end; //Unique attr set..
@@ -3622,7 +3704,7 @@ begin
       Inc(PCount);
   end;
   if PCount <= 1 then
-    Opts := Opts - [optIndexEvolveParallel];
+    Exclude(Opts, optIndexEvolveParallel);
   PCount := 0;
   //Opt re-assesment done.
 
@@ -3818,7 +3900,7 @@ begin
   //Else new build master index not swizzled on yet, TidLocal destroy will clean it up.
 end;
 
-procedure TTidLocal.RowLocalPreCommit(Opts: TOptimizeSet);
+procedure TTidLocal.RowLocalPreCommit(Opts: TOptimizeSet; const Compat: TMemDBCompatOptions);
 var
   IRec: TItemRec;
   Row: TMemDBRow;
@@ -3843,7 +3925,7 @@ begin
     begin
       Row := IRec.Item as TMemDBRow;
       //Re pre-commit handles out of date pinning.
-      Row.PreCommit(FTid, pcpTables, [], nil);
+      Row.PreCommit(FTid, pcpTables, [], Compat, nil);
 
       if Row.AnyChangesForTid(FTid, nil) then
       begin
@@ -3861,8 +3943,7 @@ begin
   end;
 end;
 
-procedure TTidLocal.PreCommit(Opts: TOptimizeSet);
-
+procedure TTidLocal.PreCommit(Opts: TOptimizeSet; const Compat: TMemDBCompatOptions);
 begin
   //Check we haven't added / changed rows on the basis of out of date metadata.
   //Pre-commit checks on metadata will check conflicts on itself.
@@ -3870,7 +3951,7 @@ begin
     FParentTable.Metadata.RequireCurrentAtomic(FTid);
 
   //Check up-to-dateness of Nxt, Pins.
-  RowLocalPreCommit(Opts);
+  RowLocalPreCommit(Opts, Compat);
   //Table row count for null cases and deleted fields.
   CheckTableRowCount;
   //Check structure of changes rows, however that happened.
@@ -4815,7 +4896,7 @@ begin
   FProxy.Release;
 end;
 
-procedure TMemDBTablePersistent.Prepare(const Tid: TTransactionId; Opts:TOptimizeSet; FromScratch: boolean; Ctxt: TTXLocalContext);
+procedure TMemDBTablePersistent.Prepare(const Tid: TTransactionId; Opts:TOptimizeSet; FromScratch: boolean; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   TidLocal: TTidLocal;
 begin
@@ -4835,11 +4916,11 @@ begin
     end;
 
     if TidLocal.FIndexingChangeRequired then
-      TidLocal.BuildValidateNewIndexesOutsideCommitLock(Opts);
+      TidLocal.BuildValidateNewIndexesOutsideCommitLock(Opts, Compat);
   end;
 end;
 
-procedure TMemDBTablePersistent.ToJournal(const Tid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBTablePersistent.ToJournal(const Tid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   TidLocal: TTidLocal;
   Meta: TMemDBStreamable;
@@ -4855,7 +4936,7 @@ begin
   begin
     WrTag(Stream, mstTableStart);
     if MetaChange then
-      FMetadata.ToJournal(Tid, Stream, Ctxt)
+      FMetadata.ToJournal(Tid, Stream, Compat, Ctxt)
     else
     begin
       WrTag(Stream, mstTableUnchangedName);
@@ -4864,13 +4945,13 @@ begin
     end;
     if TidLocal.DataChangePrePrepare then
     begin
-      TidLocal.ToJournal(Stream);
+      TidLocal.ToJournal(Stream, Compat);
     end;
     WrTag(Stream, mstTableEnd);
   end;
 end;
 
-procedure TMemDBTablePersistent.ToScratch(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBTablePersistent.ToScratch(const PseudoTid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   TidLocal:TTidLocal;
   MCur: TMemDBStreamable;
@@ -4883,12 +4964,12 @@ begin
   if Assigned(MCur) then
   begin
     WrTag(Stream, mstTableStart);
-    FMetadata.ToScratch(PseudoTid, Stream, Ctxt);
+    FMetadata.ToScratch(PseudoTid, Stream, Compat, Ctxt);
     Assert(TidLocal.FTid = PseudoTid);
     if (Ctxt as TXTransactionLocalContext).AsynchronousCheckpoint then
-      TidLocal.ToScratchAsynchronous(Stream, Ctxt)
+      TidLocal.ToScratchAsynchronous(Stream, Compat, Ctxt)
     else
-      TidLocal.ToScratchSynchronous(Stream, Ctxt);
+      TidLocal.ToScratchSynchronous(Stream, Compat, Ctxt);
     WrTag(Stream, mstTableEnd);
   end;
 end;
@@ -4914,7 +4995,7 @@ begin
   Stream.Seek(Pos, TSeekOrigin.soBeginning);
 end;
 
-procedure TMemDBTablePersistent.FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBTablePersistent.FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);
 var
   MetadataInStream, DataInStream: boolean;
   TblName: string;
@@ -4930,7 +5011,7 @@ begin
   LookaheadHelper(Stream, MetadataInStream, DataInStream);
   if MetadataInStream then
   begin
-    FMetadata.FromJournal(PseudoTid, Stream, Ctxt);
+    FMetadata.FromJournal(PseudoTid, Stream, Ctxt, ReplayDets);
     TidLocal.UpdateLayout(pinEvolve);
   end
   else
@@ -4947,12 +5028,12 @@ begin
     raise EMemDbException.Create(S_JOURNAL_DATA_WITH_LAYOUT_CHANGE);
 
   if DataInStream then
-    TidLocal.FromJournal(Stream);
+    TidLocal.FromJournal(Stream, ReplayDets);
 
   ExpectTag(Stream, mstTableEnd);
 end;
 
-procedure TMemDBTablePersistent.FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext);
+procedure TMemDBTablePersistent.FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);
 var
   TidLocal:TTidLocal;
   Newly: boolean;
@@ -4975,9 +5056,9 @@ begin
   end;
   ExpectTag(Stream, mstTableStart);
   TidLocal := GetTidLocal(PseudoTid);
-  FMetadata.FromScratch(PseudoTid, Stream, Opts, Ctxt);
+  FMetadata.FromScratch(PseudoTid, Stream, Opts, Ctxt, ReplayDets);
   TidLocal.UpdateLayout(pinEvolve);
-  TidLocal.FromScratch(Stream, Opts);
+  TidLocal.FromScratch(Stream, Opts, ReplayDets);
   ExpectTag(Stream, mstTableEnd);
 end;
 
@@ -5057,7 +5138,7 @@ begin
   end;
 end;
 
-procedure TMemDBTablePersistent.PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext);
+procedure TMemDBTablePersistent.PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   Cur, Next: TMemDBStreamable;
   Added, Changed, Deleted, Null: boolean;
@@ -5080,9 +5161,9 @@ begin
   TidLocal := GetTidLocal(Tid);
   //In cases where "current" changes behind our back, better to concurrency check
   //before building / revalidating indices.
-  TidLocal.PreCommit(Opts);
+  TidLocal.PreCommit(Opts, Compat);
   if TidLocal.FIndexingChangeRequired then
-    TidLocal.BuildValidateNewIndexesInsideCommitLock(Opts);
+    TidLocal.BuildValidateNewIndexesInsideCommitLock(Opts, Compat);
 end;
 
 
@@ -5365,17 +5446,17 @@ begin
   result := FMetadata.AnyChangesForTid(Tid, Ctxt);
 end;
 
-procedure TMemDBForeignKeyPersistent.ToJournal(const Tid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBForeignKeyPersistent.ToJournal(const Tid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 begin
   if FMetadata.AnyChangesForTid(Tid, Ctxt) then
   begin
     WrTag(Stream, mstFkStart);
-    FMetadata.ToJournal(Tid, Stream, Ctxt);
+    FMetadata.ToJournal(Tid, Stream, Compat, Ctxt);
     WrTag(Stream, mstFkEnd);
   end;
 end;
 
-procedure TMemDBForeignKeyPersistent.ToScratch(const PseudoTid:TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBForeignKeyPersistent.ToScratch(const PseudoTid:TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   CP: TMemDBStreamable;
 begin
@@ -5383,21 +5464,21 @@ begin
   if Assigned(CP) then
   begin
     WrTag(Stream, mstFkStart);
-    FMetadata.ToScratch(PseudoTid, Stream, Ctxt);
+    FMetadata.ToScratch(PseudoTid, Stream, Compat, Ctxt);
     WrTag(Stream, mstFkEnd);
   end;
 end;
 
-procedure TMemDBForeignKeyPersistent.FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBForeignKeyPersistent.FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);
 begin
   //Premise is that this is being called given appropriate previous lookahead
   //and construction.
   ExpectTag(Stream, mstFkStart);
-  FMetadata.FromJournal(PseudoTid, Stream, Ctxt);
+  FMetadata.FromJournal(PseudoTid, Stream, Ctxt, ReplayDets);
   ExpectTag(Stream, mstFkEnd);
 end;
 
-procedure TMemDBForeignKeyPersistent.FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext);
+procedure TMemDBForeignKeyPersistent.FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);
 var
   CP, NP: TMemDBStreamable;
   Added, Changed, Deleted, Null: boolean;
@@ -5410,7 +5491,7 @@ begin
   if not Null then
     raise EMemDBInternalException.Create(S_FROM_SCRATCH_REQUIRES_EMPTY_OBJ);
   ExpectTag(Stream, mstFkStart);
-  FMetadata.FromScratch(PseudoTid, Stream, Opts, Ctxt);
+  FMetadata.FromScratch(PseudoTid, Stream, Opts, Ctxt, ReplayDets);
   ExpectTag(Stream, mstFkEnd);
 end;
 
@@ -5427,12 +5508,11 @@ begin
     SizeHint.FKAdd := true;
 end;
 
-procedure TMemDBForeignKeyPersistent.PreCommit(const Tid: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext);
+procedure TMemDBForeignKeyPersistent.PreCommit(const Tid: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   CP, NP: TMemDBStreamable;
   Added, Changed, Deleted, Null: boolean;
   SelLatest, SelCurrent: TBufSelector;
-
   EntityReferring, EntityReferred: TMemDBEntity;
   CCEntityReferring, CCEntityReferred: TMemDbEntity;
   FKM, FKMCC: TMemForeignKeyMetadataItem;
@@ -5629,6 +5709,11 @@ begin
     if not (iaUnique in Meta.IndexDefReferred.IndexAttrs) then
       raise EMemDBException.Create(S_INDEX_FOR_FK_UNIQUE_ATTR);
 
+    //Not nullness - required for failing partial
+    //matches later on.
+    if not (iaNotNull in Meta.IndexDefReferred.IndexAttrs) then
+      raise EMemDBException.Create(S_INDEX_REFERRED_FOR_FK_NOT_NULL_ATTR);
+
     //Indexes have same field count and type / order.
     if Length(Meta.FieldDefsReferring) <> Length(Meta.FieldDefsReferred) then
       raise EMemDbException.Create(S_FK_INDEXES_DIFF_FIELDCOUNT);
@@ -5639,6 +5724,10 @@ begin
       if Meta.FieldDefsReferring[ff].FieldType <> Meta.FieldDefsReferred[ff].FieldType then
         raise EMemDBException.Create(S_FK_FIELDS_DIFFERENT_TYPES);
     end;
+
+    //Record strictness here so we don't have to go trawling thru
+    //CC/NC meta to find it again.
+    Meta.StrictMatch := FKM.StrictMatch;
 
     if not Added then
     begin
@@ -5655,6 +5744,10 @@ begin
       FKMCC := CP as TMemForeignKeyMetadataItem;
       if NotAssignedOrSentinel(FKMCC) then
         raise EMemDBInternalException.Create(S_FKEYS_INTERNAL_1);
+
+      //If strictness criteria change, then we need to rebuild
+      //the lists from scratch.
+      Meta.Reindex := FKMCC.StrictMatch <> FKM.StrictMatch;
 
       //If we have a current copy (not added), then it must have referred to
       //existing table objects, and those existing table objects must have
@@ -5738,6 +5831,7 @@ var
   AddToList: boolean;
   IRet: TIsRetVal;
   DCPHeldRow: TMemDBRow;
+  CheckOffsets: TFieldOffsets;
 begin
   //We know meta is up to date.
   CC := FMetadata.PinCurrent(Meta.Tid, pinFinalCheck);
@@ -5745,9 +5839,10 @@ begin
   FMetadata.ChangeFlagsFromPinned(CC, NC, Added, Changed, Deleted, Null);
   DCPHeldRow := nil;
 
-  MasterRows := Added;
+  MasterRows := Added or Meta.Reindex;
   TidLocal := Meta.TableReferring.GetTidLocal(Meta.Tid);
   try
+    //Cursor init.
     if MasterRows then
     begin
       if OptApplies(optGuaranteedSerial, Meta.Opts) then
@@ -5782,6 +5877,7 @@ begin
     else
       IRec := nil; //Skip if layout change.
 
+    //Loop body.
     while Assigned(IRec) do
     begin
       Row := IRec.Item as TMemDBRow;
@@ -5795,29 +5891,82 @@ begin
         begin
           if Changed then
           begin
+            //Row changed.
             AddToList := MasterRows;
             if not AddToList then
             begin
+              //Row changed, not master rebuild.
+
               //We're pinning here not from an index, but "raw".
               //Need up to date fields. Can be out of date and not caught
               //by row local pre-commit if iso < repeatable read.
 
               CF := CC as TMemRowFields;
               NF := NC as TMemRowFields;
-              //Not TidLocal.LayoutChangeRequired, so neither of these fields
-              //should be sparse.
+              //Not master rows.
+              //For IRec to be assigned -> not TidLocal.LayoutChangeRequired
+              //just above in the loop iterator.
               if CF.Sparse or NF.Sparse then
                 raise EMemDBInternalException.Create(S_FKEYS_INTERNAL_2);
-              AddToList := not SameLayoutFieldsSame(CF, NF,
-                Meta.IndexReferring.FinalFieldOffsets);
+
+              //Add to list if there's actually some sensible change.
+              CheckOffsets := Meta.IndexReferring.FinalFieldOffsets;
+              AddToList := not SameLayoutFieldsSame(CF, NF, CheckOffsets);
+            end
+            else
+            begin
+              //Row changed, and master rebuild.
+
+              //Previously here always added everything (master rows), however
+              //still need to discard based on matching strictness.
+              NF := NC as TMemRowFields;
+              if NotAssignedOrSentinel(NF) then
+                raise EMemDBInternalException.Create(S_FKEYS_INTERNAL_2);
+
+              if NF.Sparse then
+                CheckOffsets := Meta.IndexReferring.SparseFieldOffsets
+              else
+                CheckOffsets := Meta.IndexReferring.FinalFieldOffsets;
             end;
           end
           else
           begin
-            //Must be row added, or MasterRows (meta added, add all rows).
+            //Row not changed, row added, and possibly master rebuild.
+
+            //Must be row added, or MasterRows (meta added, add all rows, or
+            //index strictness changed).
             if not (Added or MasterRows) then
               raise EMemDBInternalException.Create(S_FKEYS_INTERNAL_2);
             AddToList := true;
+
+            if Added then
+            begin
+              if NotAssignedOrSentinel(NC) then
+                raise EMemDBInternalException.Create(S_FKEYS_INTERNAL_2);
+              NF := NC as TMemRowFields
+            end
+            else //Not changed, deleted or Null.
+            begin
+              if NotAssignedOrSentinel(CC) then
+                raise EMemDBInternalException.Create(S_FKEYS_INTERNAL_2);
+              NF := CC as TMemRowFields;
+            end;
+
+            if NF.Sparse then
+              raise EMemDBInternalException.Create(S_FKEYS_INTERNAL_2);
+
+            CheckOffsets := Meta.IndexReferring.FinalFieldOffsets;
+          end;
+          //Now final partly/fully NULL checking vs strict matches.
+          if AddToList then
+          begin
+            if not FieldOffsetsSame(CheckOffsets, Meta.FieldDefsReferringAbsIdx) then
+              raise EMemDBInternalException.Create(S_FKEYS_INTERNAL_2);
+
+            if not Meta.StrictMatch then
+              AddToList := not AnyFieldsNull(NF, CheckOffsets)
+            else
+              AddToList := not AllFieldsNull(NF, CheckOffsets);
           end;
           if AddToList then
           begin
@@ -5827,6 +5976,7 @@ begin
           end;
         end;
       end;
+      //Cursor Incr.
       if MasterRows then
       begin
         if OptApplies(optGuaranteedSerial, Meta.Opts) then
@@ -5897,7 +6047,7 @@ begin
   NC := FMetadata.GetNext(Meta.Tid);
   FMetadata.ChangeFlagsFromPinned(CC, NC, Added, Changed, Deleted, Null);
 
-  if not Added then //No trim if relation newly added, all rows considered.
+  if not (Added or Meta.Reindex) then //No trim if relation newly added, all rows considered.
   begin
     //If layout change, then no trimming to do, either list is empty,
     //(no data changed), or list contains all rows (newly added).
@@ -6004,7 +6154,7 @@ begin
   CC := FMetadata.PinCurrent(Meta.Tid, pinFinalCheck);
   NC := FMetadata.GetNext(Meta.Tid);
   FMetadata.ChangeFlagsFromPinned(CC, NC, Added, Changed, Deleted, Null);
-  if not Added then
+  if not (Added or Meta.Reindex) then
   begin
     TidLocal := Meta.TableReferred.GetTidLocal(Meta.Tid);
     if not TidLocal.LayoutChangeRequired then
@@ -6095,7 +6245,7 @@ begin
   NC := FMetadata.GetNext(Meta.Tid);
   FMetadata.ChangeFlagsFromPinned(CC, NC, Added, Changed, Deleted, Null);
 
-  if not Added then //If newly added, referred deleted list empty.
+  if not (Added or Meta.Reindex) then //If newly added, referred deleted list empty.
   begin
     TidLocal := Meta.TableReferred.GetTidLocal(Meta.Tid);
 
@@ -6664,7 +6814,7 @@ begin
   result := StaticCheckFormatAgainstMetaDefs(Data, MetaFieldDefs);
 end;
 
-procedure TMemDBRow.ToJournal(const Tid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBRow.ToJournal(const Tid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   Cur, Nxt: TMemDBStreamable;
   Added, Changed, Deleted, Null: boolean;
@@ -6681,7 +6831,7 @@ begin
   end;
 end;
 
-procedure TMemDBRow.ToScratch(const PseudoTid:TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBRow.ToScratch(const PseudoTid:TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 begin
   WrTag(Stream, mstRowStartV2);
   WrGuid(Stream, RowId);
@@ -6689,7 +6839,7 @@ begin
   WrTag(Stream, mstRowEnd);
 end;
 
-procedure TMemDBRow.FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBRow.FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);
 var
   StreamRowGuid: TGUID;
   CheckItemCurrent, CheckItemNext: TMemStreamableList;
@@ -6714,7 +6864,7 @@ begin
   CheckABStreamableListChange(CheckItemCurrent, CheckItemNext);
 end;
 
-procedure TMemDBRow.FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext);
+procedure TMemDBRow.FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);
 var
   StreamRowGUID: TGUID;
   Cur, Nxt: TMemDBStreamable;
@@ -6996,7 +7146,7 @@ begin
   CheckABStreamableListChange(CurI, NextI);
 end;
 
-procedure TMemDbTableMetadata.PreCommit(const Tid: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext);
+procedure TMemDbTableMetadata.PreCommit(const Tid: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 begin
   inherited;
   CheckABListChanges(Tid);
@@ -7243,7 +7393,8 @@ type
      Tid: TTRansactionId;
      Phase: TMemDBPreCommitPhase;
      Opts: TOptimizeSet;
-     Ctxt: TTXLocalContext
+     Compat: TMemDBCompatOptions;
+     Ctxt: TTXLocalContext;
   end;
   PPOPreContext = ^TPOPreContext;
 
@@ -7256,14 +7407,14 @@ begin
   PreContext := PPOPreContext(Ref2);
   FEntityThrottle.Acquire;
   try
-    Entity.PreCommit(PreContext.Tid, PreContext.Phase, PreContext.Opts, PreContext.Ctxt);
+    Entity.PreCommit(PreContext.Tid, PreContext.Phase, PreContext.Opts, PreContext.Compat, PreContext.Ctxt);
   finally
     FEntityThrottle.Release;
   end;
   result := nil;
 end;
 
-procedure TMemDBDatabasePersistent.PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet; Ctxt: TTXLocalContext);
+procedure TMemDBDatabasePersistent.PreCommit(const TId: TTransactionId; Phase: TMemDBPreCommitPhase; Opts:TOptimizeSet;  const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   i: integer;
   ProxI: TMemDBEntityProxy;
@@ -7296,6 +7447,7 @@ begin
     TPOPre.Phase := Phase;
     TPOPre.Opts := Opts;
     TPOPre.Ctxt := Ctxt;
+    TPOPre.Compat := Compat;
   end;
 
   EList := CtxtLocal.GetEntityList(Low(TMDBIsolationLevel));
@@ -7327,7 +7479,7 @@ begin
             else
             begin
               //Object should do their own deleted / null checks as appropriate.
-              ObjI.PreCommit(Tid, Phase, Opts, Ctxt);
+              ObjI.PreCommit(Tid, Phase, Opts, Compat, Ctxt);
             end;
           end;
         end;
@@ -7377,7 +7529,7 @@ begin
             else
             begin
               //Object should do their own deleted / null checks as appropriate.
-              ObjI.PreCommit(Tid, Phase, Opts, Ctxt);
+              ObjI.PreCommit(Tid, Phase, Opts, Compat, Ctxt);
             end;
           end;
         end;
@@ -7450,7 +7602,7 @@ begin
         mctAdd, mctChange, mctDelete:
         begin
           Tag := RdTag(Stream);
-          if Tag <> mstFKMetadataStart then
+          if not (Tag in [mstFKMetadataStart, mstFKMetadataStart2]) then
             raise EMemDBException.Create(S_DATABASE_LOOKAHEAD_FAILED + IntToStr(Ord(Tag)));
           Tag := RdTag(Stream);
           if Tag <> mstEntityMetadataStart then
@@ -7477,6 +7629,7 @@ type
     Tid: TTransactionId;
     Opts: TOptimizeSet;
     FromScratch: boolean;
+    Compat: TMemDBCompatOptions;
     Ctxt: TTXLocalContext
   end;
   PPOPrepareContext = ^TPOPrepareContext;
@@ -7490,14 +7643,14 @@ begin
   PContext := PPOPrepareContext(Ref2);
   FEntityThrottle.Acquire;
   try
-    Entity.Prepare(PContext.Tid, PContext.Opts, PContext.FromScratch, PContext.Ctxt);
+    Entity.Prepare(PContext.Tid, PContext.Opts, PContext.FromScratch, PContext.Compat, PContext.Ctxt);
   finally
     FEntityThrottle.Release;
   end;
   result := nil;
 end;
 
-procedure TMemDBDatabasePersistent.Prepare(const Tid: TTransactionId; Opts:TOptimizeSet; FromScratch: boolean; Ctxt: TTXLocalContext);
+procedure TMemDBDatabasePersistent.Prepare(const Tid: TTransactionId; Opts:TOptimizeSet;  FromScratch: boolean; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   Prox: TMemDBEntityProxy;
   Entity: TMemDBEntity;
@@ -7522,6 +7675,7 @@ begin
     TPOPre.Tid := Tid;
     TPOPre.Opts := Opts;
     TPOPre.FromScratch := FromScratch;
+    TPOPre.Compat := Compat;
     TPOPre.Ctxt := Ctxt;
   end;
 
@@ -7537,7 +7691,7 @@ begin
           Handlers, Refs1, Refs2, Excepts, Rets, PCount);
       end
       else
-        Entity.Prepare(Tid, Opts, FromScratch, Ctxt);
+        Entity.Prepare(Tid, Opts, FromScratch, Compat, Ctxt);
     end;
     if OptApplies(optEntitiesParallel, Opts) and (PCount > 0) then
       ExecParallel(Handlers, Refs1, refs2, Excepts, Rets, @MemDBXlateExceptions);
@@ -7546,7 +7700,7 @@ begin
   end;
 end;
 
-procedure TMemDBDatabasePersistent.ToJournal(const Tid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBDatabasePersistent.ToJournal(const Tid: TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   Prox: TMemDBEntityProxy;
   Entity: TMemDBEntity;
@@ -7568,7 +7722,7 @@ begin
     begin
       Prox := EList.Items[i] as TMemDBEntityProxy;
       Entity := Prox.Proxy as TMemDBEntity;
-      Entity.ToJournal(Tid, Stream, Ctxt);
+      Entity.ToJournal(Tid, Stream, Compat, Ctxt);
     end;
     WrTag(Stream, mstDBEnd);
   finally
@@ -7588,7 +7742,7 @@ begin
   end;
 end;
 
-procedure TMemDBDatabasePersistent.ToScratch(const PseudoTid:TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBDatabasePersistent.ToScratch(const PseudoTid:TTransactionId; Stream: TStream; const Compat: TMemDBCompatOptions; Ctxt: TTXLocalContext);
 var
   Proxy: TMemDbEntityProxy;
   Entity: TMemDbEntity;
@@ -7613,7 +7767,7 @@ begin
     begin
       Proxy := EList.Items[i] as TMemDbEntityProxy;
       Entity := Proxy.Proxy as TMemDbEntity;
-      Entity.ToScratch(PseudoTid, Stream, Ctxt);
+      Entity.ToScratch(PseudoTid, Stream, Compat, Ctxt);
     end;
     WrTag(Stream, mstDBEnd);
   finally
@@ -7633,7 +7787,7 @@ begin
   end;
 end;
 
-procedure TMemDBDatabasePersistent.FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext);
+procedure TMemDBDatabasePersistent.FromJournal(const PseudoTid: TTransactionId; Stream: TStream; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);
 var
   StrPos, i64: int64;
   NxtTag: TMemStreamTag;
@@ -7681,7 +7835,7 @@ begin
         CTxtLocal.AddEntityProxyToRegistered(DBU.Proxy);
         CTxtLocal.AddEntityProxyToSnapshot(DBU.Proxy);
 
-        DBU.FromJournal(PseudoTid, Stream, Ctxt); //should inc ref.
+        DBU.FromJournal(PseudoTid, Stream, Ctxt, ReplayDets); //should inc ref.
         Assert(Assigned(DBU.Metadata.GetNext(PseudoTid)));
         Assert(not (DBU.Metadata.GetNext(PseudoTid) is TMemDeleteSentinel));
         DBU.Proxy.Release;
@@ -7695,7 +7849,7 @@ begin
         DBU := EntitiesByName(MakeCurrentBufSelector(PseudoTid), EntityName, pinEvolve, Ctxt, true);
         if Assigned(DBU) then
         begin
-          DBU.FromJournal(PseudoTid, Stream, Ctxt);
+          DBU.FromJournal(PseudoTid, Stream, Ctxt, ReplayDets);
           DBUMeta := DBU.Metadata.GetNext(PseudoTid);
           Assert(Assigned(DBUMeta) = (ChangeType = mectChangedDeletedEntity));
           DBU.FProxy.Release;
@@ -7711,7 +7865,7 @@ begin
   end;
 end;
 
-procedure TMemDBDatabasePersistent.FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext);
+procedure TMemDBDatabasePersistent.FromScratch(const PseudoTid: TTransactionId; Stream: TStream; Opts:TOptimizeSet; Ctxt: TTXLocalContext; const ReplayDets: TMemDBJournalReplayDetails);
 var
   StrPos, i64: int64;
   NxtTag: TMemStreamTag;
@@ -7758,7 +7912,7 @@ begin
         CTxtLocal.AddEntityProxyToRegistered(DBU.Proxy);
         CTxtLocal.AddEntityProxyToSnapshot(DBU.Proxy);
 
-        DBU.FromScratch(PseudoTid, Stream, Opts, Ctxt); //Should inc ref on proxy for us.
+        DBU.FromScratch(PseudoTid, Stream, Opts, Ctxt, ReplayDets); //Should inc ref on proxy for us.
         Assert(Assigned(DBU.Metadata.GetNext(PseudoTid)));
         Assert(not (DBU.Metadata.GetNext(PseudoTid) is TMemDeleteSentinel));
         DBU.Proxy.Release;
@@ -8189,7 +8343,10 @@ var
   Excepts: TPHExcepts;
   Rets: TPHRefs;
   PCount: integer;
+  Compat: TMemDBCompatOptions;
 begin
+  Compat.SQLHandleNulls := true;
+
   ParallelInit(Handlers, Refs1, Refs2, Excepts, Rets, PCount);
 
   EntSnapshot := nil;
@@ -8231,11 +8388,11 @@ begin
         finally
           EntityList.Release;
         end;
-        Prepare(PseudoTid, CleardownOptSet, false, Ctxt);
-        ToJournal(PseudoTid, NullStream, Ctxt);
-        PreCommit(PseudoTid, pcpEntitySet, CleardownOptSet, Ctxt);
-        PreCommit(PseudoTid, pcpTables, CleardownOptSet, Ctxt);
-        PreCommit(PseudoTid, pcpFKeys, CleardownOptSet, Ctxt);
+        Prepare(PseudoTid, CleardownOptSet, false, Compat, Ctxt);
+        ToJournal(PseudoTid, NullStream, Compat, Ctxt);
+        PreCommit(PseudoTid, pcpEntitySet, CleardownOptSet, Compat, Ctxt);
+        PreCommit(PseudoTid, pcpTables, CleardownOptSet, Compat, Ctxt);
+        PreCommit(PseudoTid, pcpFKeys, CleardownOptSet, Compat, Ctxt);
         Commit(PseudoTid, ccpData, CleardownOptSet, Ctxt);
         Commit(PseudoTid, ccpMetaIndex, [], Ctxt);
         Commit(PseudoTid, ccpCleardown, CleardownOptSet, Ctxt);

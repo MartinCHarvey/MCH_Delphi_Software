@@ -73,8 +73,8 @@ type
     destructor Destroy; override;
     procedure TransactionStartCycle;
     //Really don't call any of these functions if you're an end user.
-    procedure JournalReplayCycle(JournalEntry: TStream; Initial: boolean);
-    procedure UserCommitCycle;
+    procedure JournalReplayCycle(JournalEntry: TStream; const ReplayDets: TMemDBJournalReplayDetails);
+    procedure UserCommitCycle(const Compat: TMemDBCompatOptions);
     procedure UserRollbackCycle(LowMemory: boolean);
   end;
 
@@ -181,6 +181,8 @@ type
                                   var IndexName: string);
     procedure GetReferencedParent(var TableName: string;
                                   var IndexName: string);
+    function GetStrictMatch: boolean;
+    procedure SetStrictMatch(StrictMatch: boolean);
   end;
 
   //Extensions to double buffered persistent objects to perform
@@ -252,7 +254,8 @@ type
     procedure API_DataInitRowForAppend(T: TObject;
                                       TidLocalHint: TTidLocal;
                                       Cursor: TMemDBCursor;
-                                      FieldList: TMemStreamableList);
+                                      FieldList: TMemStreamableList;
+                                      SQLNulls: boolean);
 
     function API_DataRowModOrAppend(T: TObject;
                                     TidLocalHint: TTidLocal;
@@ -289,7 +292,8 @@ type
     procedure API_GetReferencedParent(T: TObject;
                                       var TableName: string;
                                       var IndexName: string);
-
+    function API_GetStrictMatch(T: TObject): boolean;
+    procedure API_SetStrictMatch(T: TObject; StrictMatch: boolean);
   public
     function HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;override;
   end;
@@ -313,6 +317,8 @@ const
     'Can''t rename something read with "ReadComitted" isolation if it has already been renamed.';
   S_API_BLOB_SIZE_INCONSISTENT_WITH_PTR =
     'Blob data: Size must be consistent with pointer validity.';
+  S_API_BLOB_SIZE_INCONSISTENT_WITH_NULL =
+    'Blob data: Size must be consistent with NULL field.';
   S_API_FIND_EDGE_FIRST_OR_LAST = 'FindEdgeByIndex requires you to specify the first or last position.';
   S_API_NO_ROW_SELECTED = 'No row selected/located for read, write, or delete';
   S_API_ENTITY_NAME_CONFLICT =
@@ -335,8 +341,12 @@ const
   S_API_NO_FIELDS_IN_TABLE_AT_APPEND_TIME = 'Cannot append a record until you have added fields to the table.';
   S_API_NO_ROW_FOR_DELETE = 'You need to navigate to a row before you can delete it.';
   S_API_INDEX_FOR_FK_UNIQUE_ATTR = 'Foreign key: referenced index must have unique attribute set.';
+  S_API_INDEX_FOR_FK_REFERENCED_NOT_NULL_ATTR = 'Foreign key: referenced index must have not null attribute set.';
   S_TABLE_FORMAT_CONCURRENTLY_CHANGED = 'Concurrency: Table format changed whilst iterating.';
   S_API_NO_SUCH_ENTITY = 'Getting API object: No entity by that name.';
+  S_STOPPING_BEFORE_BLOB_OVERWRITE = 'User data blob with memory, but the field is not a blob. Stopping before overwrite';
+  S_API_COMPATIBILITY_NOT_HANDLING_NULL = 'User data with a NULL field, but the DB is in non-NULL compatibility mode.';
+  S_API_OBJECT_DELETED = 'You previously deleted this object.';
 
 function MakeStream(StorageMode: TTempStorageMode): TStream;
 var
@@ -424,7 +434,7 @@ begin
   end;
 end;
 
-procedure TMemAPIDatabaseInternal.JournalReplayCycle(JournalEntry: TStream; Initial: boolean);
+procedure TMemAPIDatabaseInternal.JournalReplayCycle(JournalEntry: TStream; const ReplayDets: TMemDBJournalReplayDetails);
 var
    PseudoTid: TTransactionId;
    OptSet: TOptimizeSet;
@@ -438,8 +448,8 @@ begin
   FillChar(SizeHint, sizeof(SizeHint), 0);
   GetTxionSizeEstimate(JournalEntry, TxionSizeEstimate);
   OptSet := MakeOptimizationSet(DB.Policies,
-                                Initial,
-                                not Initial,
+                                ReplayDets.Initial,
+                                not ReplayDets.Initial,
                                 false,
                                 SizeHint,
                                 TxionSizeEstimate,
@@ -457,16 +467,16 @@ begin
       DB.StartTransaction(PseudoTid, Ctxt);
 
       Assert(not DB.AnyChanges(PseudoTid, Ctxt));
-      if Initial then
-        DB.FromScratch(PseudoTid, JournalEntry, OptSet, Ctxt)
+      if ReplayDets.Initial then
+        DB.FromScratch(PseudoTid, JournalEntry, OptSet, Ctxt, ReplayDets)
       else
-        DB.FromJournal(PseudoTid, JournalEntry, Ctxt);
+        DB.FromJournal(PseudoTid, JournalEntry, Ctxt, ReplayDets);
 
-      DB.Prepare(PseudoTid, OptSet, Initial, Ctxt);
+      DB.Prepare(PseudoTid, OptSet, ReplayDets.Initial, ReplayDets.Compat, Ctxt);
 
-      DB.PreCommit(PseudoTid, pcpEntitySet, OptSet, Ctxt);
-      DB.PreCommit(PseudoTid, pcpTables, OptSet, Ctxt);
-      DB.PreCommit(PseudoTid, pcpFKeys, OptSet, Ctxt);
+      DB.PreCommit(PseudoTid, pcpEntitySet, OptSet, ReplayDets.Compat, Ctxt);
+      DB.PreCommit(PseudoTid, pcpTables, OptSet, ReplayDets.Compat, Ctxt);
+      DB.PreCommit(PseudoTid, pcpFKeys, OptSet, ReplayDets.Compat, Ctxt);
       DB.Commit(PseudoTid, ccpData, OptSet, Ctxt);
       DB.Commit(PseudoTid, ccpMetaIndex, OptSet, Ctxt);
       DB.Commit(PseudoTid, ccpCleardown, OptSet, Ctxt);
@@ -491,7 +501,7 @@ begin
   end;
 end;
 
-procedure TMemAPIDatabaseInternal.UserCommitCycle;
+procedure TMemAPIDatabaseInternal.UserCommitCycle(const Compat: TMemDBCompatOptions);
 var
   T: TMemDBTransaction;
   SizeHint: TDBSizeHint;
@@ -516,7 +526,7 @@ begin
     if T.LocalContext.FCacheList.Capacity < SizeHint.TotalIndexes then
       T.LocalContext.FCacheList.Capacity := SizeHint.TotalIndexes;
 
-    DB.Prepare(T.Tid, OptSet,false, T.LocalContext);
+    DB.Prepare(T.Tid, OptSet,false, Compat, T.LocalContext);
 
     DB.CommitLock.Acquire;
 {$IFDEF DBG_UNDER_COMMIT_LOCK}
@@ -528,11 +538,11 @@ begin
       try
         //Errors setting up or in pre-commit are normal.
         DataStream := MakeStream(T.Session.TempStorageMode);
-        DB.ToJournal(T.Tid, DataStream, T.LocalContext);
+        DB.ToJournal(T.Tid, DataStream, Compat, T.LocalContext);
 
-        DB.PreCommit(T.Tid, pcpEntitySet, OptSet, T.LocalContext);
-        DB.PreCommit(T.Tid, pcpTables, OptSet, T.LocalContext);
-        DB.PreCommit(T.Tid, pcpFKeys, OptSet, T.LocalContext);
+        DB.PreCommit(T.Tid, pcpEntitySet, OptSet, Compat, T.LocalContext);
+        DB.PreCommit(T.Tid, pcpTables, OptSet, Compat, T.LocalContext);
+        DB.PreCommit(T.Tid, pcpFKeys, OptSet, Compat, T.LocalContext);
 
         try
           //Incomplete / incorrect commit err fatal.
@@ -662,9 +672,21 @@ begin
 end;
 
 procedure TMemAPIDatabase.CreateForeignKey(Name: string);
+var
+  FK: TMemAPIForeignKey;
 begin
   CheckWriteTransaction;
   DB.API_CreateForeignKey(FAssociatedTransaction, Name);
+  //If app not SQL NULL aware, set the strict match flag.
+  if not FApiOpts.SQLHandleNulls then
+  begin
+    FK := DB.API_GetApiObjectFromEntity(FAssociatedTransaction,Name, APIForeignKey, true) as TMemAPIForeignKey;
+    try
+      FK.SetStrictMatch(true);
+    finally
+      FK.Free;
+    end;
+  end;
 end;
 
 procedure TMemAPIDatabase.RenameTableOrKey(OldName, NewName: string);
@@ -746,10 +768,9 @@ procedure TMemAPITableMetadata.CreateIndex(Name: string;
 var
   Fields: TMDBFieldNames;
 begin
-  CheckWriteTransaction;
   SetLength(Fields,1);
   Fields[0] := IndexedField;
-  Table.API_CreateIndex(FAssociatedTransaction, Name, Fields, IndexAttrs);
+  CreateMultiFieldIndex(Name, Fields, IndexAttrs);
 end;
 
 procedure TMemAPITableMetadata.CreateMultiFieldIndex(Name: string;
@@ -757,6 +778,10 @@ procedure TMemAPITableMetadata.CreateMultiFieldIndex(Name: string;
                                                      IndexAttrs: TMDbIndexAttrs);
 begin
   CheckWriteTransaction;
+  //We have NULL checking underneath, but the user app doesn't know this.
+  //Need the option for foreign key handling to work.
+  if not (FApiOpts.SQLHandleNulls) then
+    Include(IndexAttrs, iaNotNull);
   Table.API_CreateIndex(FAssociatedTransaction, Name, IndexedFields, IndexAttrs);
 end;
 
@@ -815,6 +840,7 @@ begin
   inherited;
 end;
 
+
 function TMemAPITableData.Locate(Pos: TMemAPIPosition; IdxName: string = ''): boolean;
 var
   NCursor:TMemDBCursor;
@@ -847,8 +873,14 @@ function TMemAPITableData.FindByMultiFieldIndex(IdxName: string;
                                         const DataRecs: TMemDbFieldDataRecs): boolean;
 var
   NCursor:TMemDBCursor;
+  i: integer;
 begin
   DiscardInternal;
+  if not FApiOpts.SQLHandleNulls then
+    for i := 0 to Pred(Length(DataRecs)) do
+      if DataRecs[i].Null then
+        raise EMemDBAPIException.Create(S_API_COMPATIBILITY_NOT_HANDLING_NULL);
+
   NCursor := Table.API_DataFindByIndex(FAssociatedTransaction, FTidLocalHint, IdxName, DataRecs);
   if NCursor <> FCursor then
   begin
@@ -874,8 +906,14 @@ function TMemAPITableData.FindEdgeByMultiFieldIndex(Pos: TMemAPIPosition; IdxNam
                                             const DataRecs: TMemDbFieldDataRecs): boolean;
 var
   NCursor:TMemDBCursor;
+  i: integer;
 begin
   DiscardInternal;
+  if not FApiOpts.SQLHandleNulls then
+    for i := 0 to Pred(Length(DataRecs)) do
+      if DataRecs[i].Null then
+        raise EMemDBAPIException.Create(S_API_COMPATIBILITY_NOT_HANDLING_NULL);
+
   NCursor := Table.API_DataFindEdgeByIndex(FAssociatedTransaction, FTidLocalHint,
                                            IdxName, DataRecs, Pos);
   if NCursor <> FCursor then
@@ -895,8 +933,8 @@ begin
   FCursor.Free;
   FCursor := nil;
   FAdding := true;
-  Table.API_DataInitRowForAppend(FAssociatedTransaction, FTidLocalHint, FCursor, FFieldList);
-  //No point reading, fields all zero.
+  Table.API_DataInitRowForAppend(FAssociatedTransaction, FTidLocalHint, FCursor, FFieldList,
+    FApiOpts.SQLHandleNulls);
 end;
 
 procedure TMemAPITableData.ReadField(FieldName: string;
@@ -914,6 +952,8 @@ begin
   if (FieldAbsIdx < 0) or (FieldAbsIdx >= FFieldList.Count) then
     raise EMemDBInternalException.Create(S_API_BAD_FIELD_INDEX);
   MemFieldData := (FFieldList.Items[FieldAbsIdx] as TMemFieldData);
+  if (Data.FieldType = ftBlob) and Assigned(Data.Data) and (MemFieldData.FDataRec.FieldType <> ftBlob) then
+    raise EMemDBAPIException.Create(S_STOPPING_BEFORE_BLOB_OVERWRITE);
   Data.FieldType := MemFieldData.FDataRec.FieldType;
   if Data.FieldType = ftBlob then
   begin
@@ -928,12 +968,25 @@ begin
     6. Except if data field is zero, then I can potentially indicate
        zero bytes copied. Hopefully you knew how large your buffer was,
        or you're happy to free it.}
+    if FApiOpts.SQLHandleNulls then
+      Data.Null := MemFieldData.FDataRec.Null
+    else
+    begin
+      Data.Null := false;
+      Assert((not MemFieldData.FDataRec.Null)
+        or (not Assigned(MemFieldData.FDataRec.Data)));
+    end;
     if not Assigned(Data.Data) then
-      Data.size := MemFieldData.FDataRec.size
+    begin
+      Data.size := MemFieldData.FDataRec.size;
+      Assert((MemFieldData.FDataRec.size <> 0)
+        = Assigned(MemFieldData.FDataRec.Data));
+    end
     else
     begin
       if Assigned(MemFieldData.FDataRec.Data) then
       begin
+        Assert(MemFieldData.FDataRec.size <> 0);
         NewSize := Math.Min(Data.size, MemFieldData.FDataRec.size);
         Move(MemFieldData.FDataRec.Data^, Data.Data^, NewSize);
         Data.size := NewSize;
@@ -947,7 +1000,15 @@ begin
   end
   else
   begin
-    Data := MemFieldData.FDataRec
+    if FApiOpts.SQLHandleNulls or (not MemFieldData.FDataRec.Null)then
+      Data := MemFieldData.FDataRec
+    else
+    begin
+      //Best we can do is give out zeroes instead of NULL.
+      ClearUsedRec(Data);
+      Data.FieldType := MemFieldData.FDataRec.FieldType;
+      //Data.Null = false.
+    end;
   end;
 end;
 
@@ -970,8 +1031,14 @@ begin
   Field := (FFieldList.Items[FieldAbsIdx] as TMemFieldData);
   if Data.FieldType <> Field.FDataRec.FieldType then
     raise EMemDBAPIException.Create(S_API_CANNOT_CHANGE_FIELD_TYPES_DIRECTLY);
+
+  if Data.Null and not FApiOpts.SQLHandleNulls then
+    raise EMemDBAPIException.Create(S_API_COMPATIBILITY_NOT_HANDLING_NULL);
+
   if Data.FieldType = ftBlob then
   begin
+    if Data.Null and (Data.size > 0) then
+      raise EMemDBAPIException.Create(S_API_BLOB_SIZE_INCONSISTENT_WITH_NULL);
   { Change in blob semantics here. Instead of taking ownership of the memory buffer,
     I will allocate my own, and assume you're giving me new content on every write }
     if (Data.size > 0) <> Assigned(Data.Data) then
@@ -992,6 +1059,7 @@ begin
     FreeMem(Field.FDataRec.Data);
     Field.FDataRec.Data := NewData;
     Field.FDataRec.size := NewSize;
+    Field.FDataRec.Null := Data.Null;
   end
   else
   begin
@@ -1066,6 +1134,17 @@ procedure TMemAPIForeignKey.GetReferencedParent(var TableName: string;
                               var IndexName: string);
 begin
   ForeignKey.API_GetReferencedParent(FAssociatedTransaction, TableName, IndexName);
+end;
+
+function TMemAPIForeignKey.GetStrictMatch: boolean;
+begin
+  result := ForeignKey.API_GetStrictMatch(FAssociatedTransaction);
+end;
+
+procedure TMemAPIForeignKey.SetStrictMatch(StrictMatch: boolean);
+begin
+  CheckWriteTransaction;
+  ForeignKey.API_SetStrictMatch(FAssociatedTransaction, StrictMatch);
 end;
 
 //////////////////////////////////////////////////////////////////////
@@ -1280,10 +1359,14 @@ begin
   begin
     try
       result := Entity.Interfaced.GetAPIObject(Tr, API, RaiseIfNoApiOrEntity);
-      if Assigned(result) and (result is TMemAPITableData) then
+      if Assigned(result) then
       begin
-        (result as TMemAPITableData).FTidLocalHint
-          := (Entity as TMemDBTablePersistent).GetOptTidLocal(Tr.Tid);
+        if (result is TMemAPITableData) then
+        begin
+          (result as TMemAPITableData).FTidLocalHint
+            := (Entity as TMemDBTablePersistent).GetOptTidLocal(Tr.Tid);
+        end;
+        (FParentMemDB as TMemDB).CustomiseAPIObject(result);
       end;
     finally
       Entity.Proxy.Release;
@@ -1828,7 +1911,8 @@ end;
 procedure TMemDBTable.API_DataInitRowForAppend(T: TObject;
                                   TidLocalHint: TTidLocal;
                                   Cursor: TMemDBCursor;
-                                  FieldList: TMemStreamableList);
+                                  FieldList: TMemStreamableList;
+                                  SQLNulls: boolean);
 var
   AllFieldDefs: TMemStreamableList;
   MField: TMemFieldDef;
@@ -1856,6 +1940,7 @@ begin
     MField := AllFieldDefs.Items[idx] as TMemFieldDef;
     MData := TMemFieldData.Create;
     MData.FDataRec.FieldType := MField.FieldType;
+    MData.FDataRec.Null := SQLNulls;
     Assert(MField.FieldIndex = Idx); //No ND.
     FieldList.AddNoRef(MData);
   end;
@@ -1985,14 +2070,14 @@ var
   P: TMemDBStreamable;
   selType: TABSelType;
 begin
-  LookupTableAndIndex(T, TableName, IndexName);
   Tr := T as TMemDBTransaction;
-  //Referencing field/index does not need to be unique.
+  LookupTableAndIndex(T, TableName, IndexName);
+  //Referencing field/index does not need to be unique / not null.
   //Referenced field/index does.
   M := Metadata as TMemDBForeignKeyMetadata;
   M.RequestChange(Tr.Tid);
   P := M.GetPinLatest(Tr.Tid, selType, pinEvolve);
-  Assert(AssignedNotSentinel(P));
+  Assert(AssignedNotSentinel(P)); //TODO - This can happen, no?
   MI := P as TMemForeignKeyMetadataItem;
   MI.TableReferer := TableName;
   MI.IndexReferer := IndexName;
@@ -2015,6 +2100,8 @@ begin
   //Referenced field/index does.
   if not (iaUnique in IdxDef.IndexAttrs) then
     raise EMemDbAPIException.Create(S_API_INDEX_FOR_FK_UNIQUE_ATTR);
+  if not (iaNotNull in IdxDef.IndexAttrs) then
+    raise EMemDbAPIException.Create(S_API_INDEX_FOR_FK_REFERENCED_NOT_NULL_ATTR);
   M := Metadata as TMemDBForeignKeyMetadata;
   M.RequestChange(Tr.Tid);
   G := M.GetPinLatest(TR.Tid, selType, pinEvolve);
@@ -2023,6 +2110,43 @@ begin
   MI.TableReferred := TableName;
   MI.IndexReferred := IndexName;
   //Do not need to re-gen any internal structures.
+end;
+
+function TMemDBForeignKey.API_GetStrictMatch(T: TObject): boolean;
+var
+  Tr: TMemDbTransaction;
+  M: TMemDBForeignKeyMetadata;
+  MI: TMemForeignKeyMetadataItem;
+  G: TMemDBStreamable;
+  selType: TABSelType;
+begin
+  Tr := T as TMemDBTransaction;
+  M := Metadata as TMemDBForeignKeyMetadata;
+  G := M.GetPinLatest(Tr.Tid, selType, pinEvolve);
+  if AssignedNotSentinel(G) then
+  begin
+    MI := G as TMemForeignKeyMetadataItem;
+    result := MI.StrictMatch;
+  end
+  else
+    raise EMemDBAPIException.Create(S_API_OBJECT_DELETED);
+end;
+
+procedure TMemDBForeignKey.API_SetStrictMatch(T: TObject; StrictMatch: boolean);
+var
+  Tr: TMemDBTransaction;
+  M: TMemDBForeignKeyMetadata;
+  MI: TMemForeignKeyMetadataItem;
+  G: TMemDBStreamable;
+  selType: TAbSelType;
+begin
+  Tr := T as TMemDBTransaction;
+  M := Metadata as TMemDBForeignKeyMetadata;
+  M.RequestChange(Tr.Tid);
+  G := M.GetPinLatest(TR.Tid, selType, pinEvolve);
+  Assert(AssignedNotSentinel(G));
+  MI := G as TMemForeignKeyMetadataItem;
+  MI.StrictMatch := StrictMatch;
 end;
 
 procedure TMemDBForeignKey.API_GetReferencingChild(T: TObject;
@@ -2045,7 +2169,9 @@ begin
     MI := G as TMemForeignKeyMetadataItem;
     TableName := MI.TableReferer;
     IndexName := MI.IndexReferer;
-  end;
+  end
+  else
+    raise EMemDBAPIException.Create(S_API_OBJECT_DELETED);
 end;
 
 procedure TMemDBForeignKey.API_GetReferencedParent(T: TObject;
@@ -2068,7 +2194,9 @@ begin
     MI := G as TMemForeignKeyMetadataItem;
     TableName := MI.TableReferred;
     IndexName := MI.IndexReferred;
-  end;
+  end
+  else
+    raise EMemDBAPIException.Create(S_API_OBJECT_DELETED);
 end;
 
 end.

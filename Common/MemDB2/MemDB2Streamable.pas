@@ -61,9 +61,9 @@ type
     class function Clone(Source: TMemDBStreamable):TMemDBStreamable;
     class function DeepClone(Source: TMemDBStreamable):TMemDBStreamable;
 
-    procedure ToStream(Stream: TStream); virtual; abstract;
-    procedure FromStream(Stream: TStream); virtual; abstract;
-    procedure CheckSameAsStream(Stream: TStream); virtual; abstract;
+    procedure ToStream(Stream: TStream; const WDets: TMemDBCompatOptions); virtual; abstract;
+    procedure FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); virtual; abstract;
+    procedure CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); virtual; abstract;
   end;
 
   TMemDbStreamableClass = class of TMemDBStreamable;
@@ -90,9 +90,9 @@ type
     procedure CommitPack; override;
     procedure ReleaseAndClear;
 
-    procedure ToStream(Stream: TStream); override;
-    procedure FromStream(Stream: TStream); override;
-    procedure CheckSameAsStream(Stream: TStream); override;
+    procedure ToStream(Stream: TStream; const WDets: TMemDBCompatOptions); override;
+    procedure FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
+    procedure CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
     function AddNoRef(Item: TMemDBStreamable): integer;
     procedure Clear;
     procedure Pack;
@@ -116,9 +116,9 @@ type
   public
     procedure CommitPack; override;
 
-    procedure ToStream(Stream: TStream); override;
-    procedure FromStream(Stream: TStream); override;
-    procedure CheckSameAsStream(Stream: TStream); override;
+    procedure ToStream(Stream: TStream; const WDets: TMemDBCompatOptions); override;
+    procedure FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
+    procedure CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
   end;
 
   TMemFieldDef = class(TMemDBStreamable)
@@ -130,9 +130,9 @@ type
     procedure Assign(Source: TMemDBStreamable); override;
     procedure DeepAssign(Source: TMemDBStreamable); override;
     function Same(Other: TMemDBStreamable):boolean; override;
-    procedure ToStream(Stream: TStream); override;
-    procedure FromStream(Stream: TStream); override;
-    procedure CheckSameAsStream(Stream: TStream); override;
+    procedure ToStream(Stream: TStream; const WDets: TMemDBCompatOptions); override;
+    procedure FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
+    procedure CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
     property FieldType: TMDBFieldType read FFieldType write FFieldType;
     property FieldName: string read FFieldName write FFieldName;
     property FieldIndex: TFieldOffset read FFieldIndex write FFieldIndex;
@@ -142,7 +142,7 @@ type
 
   TMemFieldData = class(TMemDBStreamable)
   protected
-    procedure RecFromStream(Stream: TStream; var Rec: TMemDbFieldDataRec);
+    procedure RecFromStream(Stream: TStream; var Rec: TMemDbFieldDataRec; const RDets: TMemDBJournalReplayDetails);
     procedure AssignCommon(Source: TMemDBStreamable);
   public
     FDataRec: TMemDbFieldDataRec;
@@ -152,9 +152,9 @@ type
     procedure Assign(Source: TMemDBStreamable); override;
     procedure DeepAssign(Source: TMemDBStreamable); override;
     function Same(Other: TMemDBStreamable):boolean; override;
-    procedure ToStream(Stream: TStream); override;
-    procedure FromStream(Stream: TStream); override;
-    procedure CheckSameAsStream(Stream: TStream); override;
+    procedure ToStream(Stream: TStream; const WDets: TMemDBCompatOptions); override;
+    procedure FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
+    procedure CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
   end;
 
   TMemIndexDef = class(TMemDBStreamable)
@@ -171,9 +171,9 @@ type
     procedure Assign(Source: TMemDBStreamable); override;
     procedure DeepAssign(Source: TMemDBStreamable); override;
     function Same(Other: TMemDBStreamable):boolean; override;
-    procedure ToStream(Stream: TStream); override;
-    procedure FromStream(Stream: TStream); override;
-    procedure CheckSameAsStream(Stream: TStream); override;
+    procedure ToStream(Stream: TStream; const WDets: TMemDBCompatOptions); override;
+    procedure FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
+    procedure CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
     property IndexName: string read FIndexName write FIndexName;
     property FieldNames[i: integer]: string read GetFieldName write SetFieldName;
     property FieldNameCount: integer read GetFieldNameCount write SetFieldNameCount;
@@ -188,9 +188,9 @@ type
     procedure Assign(Source: TMemDBStreamable); override;
     procedure DeepAssign(Source: TMemDBStreamable); override;
     function Same(Other: TMemDBStreamable):boolean; override;
-    procedure ToStream(Stream: TStream); override;
-    procedure FromStream(Stream: TStream); override;
-    procedure CheckSameAsStream(Stream: TStream); override;
+    procedure ToStream(Stream: TStream; const WDets: TMemDBCompatOptions); override;
+    procedure FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
+    procedure CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
     property EntityName: string read FEntityName write FEntityName;
   end;
 
@@ -206,9 +206,9 @@ type
 
     constructor Create; override;
     destructor Destroy; override;
-    procedure ToStream(Stream: TStream); override;
-    procedure FromStream(Stream: TStream); override;
-    procedure CheckSameAsStream(Stream: TStream); override;
+    procedure ToStream(Stream: TStream; const WDets: TMemDBCompatOptions); override;
+    procedure FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
+    procedure CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
     property FieldDefs: TMemStreamableList read FFieldDefs write FFieldDefs;
     property IndexDefs: TMemStreamableList read FIndexDefs write FIndexDefs;
   end;
@@ -219,17 +219,19 @@ type
     FIndexReferer: string;
     FTableReferred: string;
     FIndexReferred: string;
+    FStrictMatch: boolean;
   public
     procedure Assign(Source: TMemDBStreamable); override;
     procedure DeepAssign(Source: TMemDBStreamable); override;
     function Same(Other: TMemDBStreamable):boolean; override;
-    procedure ToStream(Stream: TStream); override;
-    procedure FromStream(Stream: TStream); override;
-    procedure CheckSameAsStream(Stream: TStream); override;
+    procedure ToStream(Stream: TStream; const WDets: TMemDBCompatOptions); override;
+    procedure FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
+    procedure CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails); override;
     property TableReferer: string read FTableReferer write FTableReferer;
     property IndexReferer: string read FIndexReferer write FIndexReferer;
     property TableReferred: string read FTableReferred write FTableReferred;
     property IndexReferred: string read FIndexReferred write FIndexReferred;
+    property StrictMatch: boolean read FStrictMatch write FStrictMatch;
   end;
 
 const
@@ -286,7 +288,10 @@ type
     mstGuidEnd,
     mstDBStartV2,
     mstReservedForEscape,
-    mstReservedForEscape2 //NB, can add after these. No longer FE, FF.
+    mstReservedForEscape2, //NB, can add after these. No longer FE, FF.
+    mstFieldDataStartV2,
+    mstIndexDefStartV5,
+    mstFKMetadataStart2
   );
 
 procedure WrTag(Stream: TStream; Tag: TMemStreamTag);
@@ -324,17 +329,17 @@ const
 
 { TMemDeleteSentinel }
 
-procedure TMemDeleteSentinel.ToStream(Stream: TStream);
+procedure TMemDeleteSentinel.ToStream(Stream: TStream; const WDets: TMemDBCompatOptions);
 begin
   WrTag(Stream, mstDeleteSentinel);
 end;
 
-procedure TMemDeleteSentinel.FromStream(Stream: TStream);
+procedure TMemDeleteSentinel.FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 begin
   ExpectTag(Stream, mstDeleteSentinel);
 end;
 
-procedure TMemDeleteSentinel.CheckSameAsStream(Stream: TStream);
+procedure TMemDeleteSentinel.CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 begin
   ExpectTag(Stream, mstDeleteSentinel);
 end;
@@ -464,8 +469,8 @@ begin
   //All the tags we can have for something in a list.
   case Tag of
     mstFieldDefStartV2: result := TMemFieldDef.Create;
-    mstFieldDataStart: result := TMemFieldData.Create;
-    mstIndexdefStartV4: result := TMemIndexDef.Create;
+    mstFieldDataStart, mstFieldDataStartV2: result := TMemFieldData.Create;
+    mstIndexDefStartV4, mstIndexDefStartV5: result := TMemIndexDef.Create;
     mstDeleteSentinel: result := TMemDeleteSentinel.Create;
   else
     raise EMemDBException.Create(S_STREAMABLE_LIST_LOOKAHEAD_FAILED + IntToStr(Ord(Tag)));
@@ -474,7 +479,7 @@ begin
 end;
 
 
-procedure TMemStreamableList.ToStream(Stream: TStream);
+procedure TMemStreamableList.ToStream(Stream: TStream; const WDets: TMemDBCompatOptions);
 var
   Len, idx: integer;
 begin
@@ -483,11 +488,11 @@ begin
   Len := self.Count;
   Stream.WriteBuffer(Len, sizeof(Len));
   for idx := 0 to Pred(Len) do
-    self.Items[idx].ToStream(Stream);
+    self.Items[idx].ToStream(Stream, WDets);
   WrTag(Stream, mstStreamableListEnd);
 end;
 
-procedure TMemStreamableList.FromStream(Stream: TStream);
+procedure TMemStreamableList.FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 var
   Len, idx: integer;
   NewItem: TMemDBStreamable;
@@ -499,13 +504,13 @@ begin
   for idx := 0 to Pred(Len) do
   begin
     NewItem := LookaheadHelper(Stream);
-    NewItem.FromStream(Stream);
+    NewItem.FromStream(Stream, RDets);
     AddNoRef(NewItem);
   end;
   ExpectTag(Stream, mstStreamableListEnd);
 end;
 
-procedure TMemStreamableList.CheckSameAsStream(Stream: TStream);
+procedure TMemStreamableList.CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 var
   Len, Idx: integer;
 begin
@@ -515,7 +520,7 @@ begin
   if Len <> Count then
     raise EMemDBException.Create(S_JOURNAL_REPLAY_INCONSISTENT);
   for Idx := 0 to Pred(Count) do
-    Items[idx].CheckSameAsStream(Stream);
+    Items[idx].CheckSameAsStream(Stream, RDets);
   ExpectTag(Stream, mstStreamableListEnd);
 end;
 
@@ -610,7 +615,7 @@ end;
 
 { TMemFieldDef }
 
-procedure TMemFieldDef.ToStream(Stream: TStream);
+procedure TMemFieldDef.ToStream(Stream: TStream; const WDets: TMemDBCompatOptions);
 begin
   WrTag(Stream, mstFieldDefStartV2);
   Stream.WriteBuffer(FFieldType, sizeof(FFieldType));
@@ -619,7 +624,7 @@ begin
   WrTag(Stream, mstFieldDefEnd);
 end;
 
-procedure TMemFieldDef.FromStream(Stream: TStream);
+procedure TMemFieldDef.FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 begin
   ExpectTag(Stream, mstFieldDefStartV2);
   Stream.ReadBuffer(FFieldType, sizeof(FFieldType));
@@ -630,7 +635,7 @@ begin
   ExpectTag(Stream, mstFieldDefEnd);
 end;
 
-procedure TMemFieldDef.CheckSameAsStream(Stream: TStream);
+procedure TMemFieldDef.CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 var
   StreamFieldType: TMDBFieldType;
   StreamFieldName: string;
@@ -709,11 +714,11 @@ begin
   SetLength(FFieldNames, i);
 end;
 
-procedure TMemIndexDef.ToStream(Stream: TStream);
+procedure TMemIndexDef.ToStream(Stream: TStream; const WDets: TMemDBCompatOptions);
 var
   i:integer;
 begin
-  WrTag(Stream, mstIndexDefStartV4);
+  WrTag(Stream, mstIndexDefStartV5);
   WrStreamString(Stream, FIndexName);
   i := Length(FFieldNames);
   Stream.WriteBuffer(i, sizeof(i));
@@ -723,11 +728,15 @@ begin
   WrTag(Stream, mstIndexDefEnd);
 end;
 
-procedure TMemIndexDef.FromStream(Stream: TStream);
+procedure TMemIndexDef.FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 var
   i: integer;
+  Tag: TMemStreamTag;
 begin
-  ExpectTag(Stream, mstIndexDefStartV4);
+  Tag := RdTag(Stream);
+  if not (Tag in [mstIndexDefStartV4, mstIndexDefStartV5]) then
+    raise EMemDBException.Create(S_BAD_TAG);
+
   FIndexName := RdStreamString(Stream);
   Stream.ReadBuffer(i, sizeof(i));
   SetLength(FFieldNames, i);
@@ -735,20 +744,35 @@ begin
     FFieldNames[i] := RdStreamString(Stream);
 
   Stream.ReadBuffer(FIndexAttrs, sizeof(FIndexAttrs));
-  if FIndexAttrs - AllIndexAttrs <> [] then
-    raise EMemDBException.Create(S_MEM_DB_UNSTREAM_OOR);
+  if Tag = mstIndexDefStartV4 then
+  begin
+    //Don't expect later attrs set.
+    if FIndexAttrs - V4IndexAttrs <> [] then
+      raise EMemDBException.Create(S_MEM_DB_UNSTREAM_OOR);
+    //Must quietly set notNull attr for older indexes to allow to work with FKeys.
+    Include(FIndexAttrs, iaNotNull);
+  end
+  else
+  begin
+    if FIndexAttrs - AllIndexAttrs <> [] then
+      raise EMemDBException.Create(S_MEM_DB_UNSTREAM_OOR);
+  end;
 
-    ExpectTag(Stream, mstIndexDefEnd);
+  ExpectTag(Stream, mstIndexDefEnd);
 end;
 
-procedure TMemIndexDef.CheckSameAsStream(Stream: TStream);
+procedure TMemIndexDef.CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 var
+  Tag: TMemStreamTag;
   LclIndexName: string;
   LclFieldNames: TMDBFieldNames;
   LclIndexAttrs: TMDBIndexAttrs;
   i: integer;
 begin
-  ExpectTag(Stream, mstIndexDefStartV4);
+  Tag := RdTag(Stream);
+  if not (Tag in [mstIndexDefStartV4, mstIndexDefStartV5]) then
+    raise EMemDBException.Create(S_BAD_TAG);
+
   LclIndexName := RdStreamString(Stream);
   if CompareStr(FIndexName, LclIndexName) <> 0 then
     raise EMemDBException.Create(S_JOURNAL_REPLAY_INCONSISTENT);
@@ -762,6 +786,9 @@ begin
     raise EMemDBException.Create(S_JOURNAL_REPLAY_INCONSISTENT);
 
   Stream.ReadBuffer(LclIndexAttrs, sizeof(LclIndexAttrs));
+  if Tag = mstIndexDefStartV4 then
+    Include(LclIndexAttrs, iaNotNull);
+
   if LclIndexAttrs <> FIndexAttrs then
     raise EMemDBException.Create(S_JOURNAL_REPLAY_INCONSISTENT);
 
@@ -807,87 +834,101 @@ end;
 
 { TMemFieldData }
 
-procedure TMemFieldData.ToStream(Stream: TStream);
+procedure TMemFieldData.ToStream(Stream: TStream; const WDets: TMemDBCompatOptions);
 begin
-  WrTag(Stream, mstFieldDataStart);
+  WrTag(Stream, mstFieldDataStartV2);
   Stream.WriteBuffer(FDataRec.FieldType, sizeof(FDataRec.FieldType));
-  case FDataRec.FieldType of
-    ftInteger: Stream.WriteBuffer(FDataRec.i32Val, sizeof(FDataRec.i32Val));
-    ftCardinal: Stream.WriteBuffer(FDataRec.u32Val, sizeof(FDataRec.u32Val));
-    ftInt64: Stream.WriteBuffer(FDataRec.i64Val, sizeof(FDataRec.i64Val));
-    ftUint64: Stream.WriteBuffer(FDataRec.u64Val, sizeof(FDataRec.u64Val));
-    ftUnicodeString: WrStreamString(Stream, FDataRec.sVal);
-    ftDouble: Stream.WriteBuffer(FDataRec.dVal, sizeof(FDataRec.dVal));
-    ftBlob:
-    begin
-      Stream.WriteBuffer(FDataRec.size, sizeof(FDataRec.size));
-      if FDataRec.size > 0 then
-        if Stream.Write(FDataRec.Data^, FDataRec.size) <> FDataRec.size then
-          raise EWriteError.CreateRes(@SWriteError)
+  Stream.WriteBuffer(FDataRec.Null, sizeof(FDataRec.Null));
+  if not FDataRec.Null then
+  begin
+    case FDataRec.FieldType of
+      ftInteger: Stream.WriteBuffer(FDataRec.i32Val, sizeof(FDataRec.i32Val));
+      ftCardinal: Stream.WriteBuffer(FDataRec.u32Val, sizeof(FDataRec.u32Val));
+      ftInt64: Stream.WriteBuffer(FDataRec.i64Val, sizeof(FDataRec.i64Val));
+      ftUint64: Stream.WriteBuffer(FDataRec.u64Val, sizeof(FDataRec.u64Val));
+      ftUnicodeString: WrStreamString(Stream, FDataRec.sVal);
+      ftDouble: Stream.WriteBuffer(FDataRec.dVal, sizeof(FDataRec.dVal));
+      ftBlob:
+      begin
+        Stream.WriteBuffer(FDataRec.size, sizeof(FDataRec.size));
+        if FDataRec.size > 0 then
+          if Stream.Write(FDataRec.Data^, FDataRec.size) <> FDataRec.size then
+            raise EWriteError.CreateRes(@SWriteError)
+      end;
+      ftGuid: Stream.WriteBuffer(FDataRec.gVal, sizeof(FDataRec.gVal));
+    else
+      raise EMemDBInternalException.Create(S_FIELD_TYPE_NOT_STREAMABLE);
     end;
-    ftGuid: Stream.WriteBuffer(FDataRec.gVal, sizeof(FDataRec.gVal));
-  else
-    raise EMemDBInternalException.Create(S_FIELD_TYPE_NOT_STREAMABLE);
   end;
   WrTag(Stream, mstFieldDataEnd);
 end;
 
-procedure TMemFieldData.RecFromStream(Stream: TStream; var Rec: TMemDbFieldDataRec);
+procedure TMemFieldData.RecFromStream(Stream: TStream; var Rec: TMemDbFieldDataRec; const RDets: TMemDBJournalReplayDetails);
+var
+  StartTag: TMemStreamTag;
 begin
-  ExpectTag(Stream, mstFieldDataStart);
+  ClearUsedRec(Rec);
+
+  StartTag := RdTag(Stream);
+  if not (StartTag in [mstFieldDataStart, mstFieldDataStartV2]) then
+    raise EMemDBException.Create(S_BAD_TAG);
   Stream.ReadBuffer(Rec.FieldType, sizeof(Rec.FieldType));
-  case Rec.FieldType of
-    ftInteger: Stream.ReadBuffer(Rec.i32Val, sizeof(Rec.i32Val));
-    ftCardinal: Stream.ReadBuffer(Rec.u32Val, sizeof(Rec.u32Val));
-    ftInt64: Stream.ReadBuffer(Rec.i64Val, sizeof(Rec.i64Val));
-    ftUint64: Stream.ReadBuffer(Rec.u64Val, sizeof(Rec.u64Val));
-    ftUnicodeString: Rec.sVal := RdStreamString(Stream);
-    ftDouble: Stream.ReadBuffer(Rec.dVal, sizeof(Rec.dVal));
-    ftBlob:
-    begin
-      if Assigned(Rec.Data) then
-      begin
-        FreeMem(Rec.Data);
-        Rec.Data := nil;
-      end;
-      Stream.ReadBuffer(Rec.size, sizeof(Rec.size));
-      if Rec.size > 0 then
-      begin
-        GetMem(Rec.Data, Rec.size);
-        if Stream.Read(Rec.Data^, Rec.size) <> Rec.Size then
-          raise EReadError.Create(SReadError);
-      end;
-    end;
-    ftGuid: Stream.ReadBuffer(Rec.gVal, sizeof(Rec.gVal));
+
+  if StartTag = mstFieldDataStartV2 then
+    Stream.ReadBuffer(Rec.Null, sizeof(Rec.Null))
   else
-    raise EMemDBException.Create(S_MEM_DB_UNSTREAM_OOR);
+    Rec.Null := false;
+  if not Rec.Null then
+  begin
+    case Rec.FieldType of
+      ftInteger: Stream.ReadBuffer(Rec.i32Val, sizeof(Rec.i32Val));
+      ftCardinal: Stream.ReadBuffer(Rec.u32Val, sizeof(Rec.u32Val));
+      ftInt64: Stream.ReadBuffer(Rec.i64Val, sizeof(Rec.i64Val));
+      ftUint64: Stream.ReadBuffer(Rec.u64Val, sizeof(Rec.u64Val));
+      ftUnicodeString: Rec.sVal := RdStreamString(Stream);
+      ftDouble: Stream.ReadBuffer(Rec.dVal, sizeof(Rec.dVal));
+      ftBlob:
+      begin
+        Stream.ReadBuffer(Rec.size, sizeof(Rec.size));
+        if Rec.size > 0 then
+        begin
+          GetMem(Rec.Data, Rec.size);
+          if Stream.Read(Rec.Data^, Rec.size) <> Rec.Size then
+            raise EReadError.Create(SReadError);
+        end;
+      end;
+      ftGuid: Stream.ReadBuffer(Rec.gVal, sizeof(Rec.gVal));
+    else
+      raise EMemDBException.Create(S_MEM_DB_UNSTREAM_OOR);
+    end;
   end;
   ExpectTag(Stream, mstFieldDataEnd);
 end;
 
 
-procedure TMemFieldData.FromStream(Stream: TStream);
+procedure TMemFieldData.FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 begin
   try
-    RecFromStream(Stream, FDataRec);
+    RecFromStream(Stream, FDataRec, RDets);
   except
     if (FDataRec.FieldType = ftBlob) then
     begin
       FreeMem(FDataRec.Data);
       FDataRec.Data := nil;
+      FDataRec.size := 0;
     end;
     raise;
   end;
 end;
 
-procedure TMemFieldData.CheckSameAsStream(Stream: TStream);
+procedure TMemFieldData.CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 var
   LocalRec: TMemDbFieldDataRec;
   OK: boolean;
 begin
-  FillChar(LocalRec, sizeof(LocalRec), 0);
+  ClearUninitRec(LocalRec);
   try
-    RecFromStream(Stream, LocalRec);
+    RecFromStream(Stream, LocalRec, RDets);
     OK := DataRecsSame(FDataRec, LocalRec);
   finally
     if (LocalRec.FieldType = ftBlob) then
@@ -903,17 +944,12 @@ var
 begin
   inherited;
   S := Source as TMemFieldData;
-  if FDataRec.FieldType = ftBlob then
-  begin
-    Assert(Assigned(FDataRec.Data) = (FDataRec.size > 0));
-    if Assigned(FDataRec.Data) then
-      FreeMem(FDataRec.Data);
-    FDataRec.Data := nil;
-    FDataRec.size := 0;
-  end;
+  ClearUsedRec(FDataRec);
   FDataRec.FieldType := S.FDataRec.FieldType;
+  FDataRec.Null := S.FDataRec.Null;
   if FDataRec.FieldType = ftBlob then
   begin
+    Assert((not S.FDataRec.Null) or (S.FDataRec.size = 0));
     Assert(Assigned(S.FDataRec.Data) = (S.FDataRec.size > 0));
     try
       if Assigned(S.FDataRec.Data) then
@@ -924,12 +960,13 @@ begin
       end
       else
       begin
-        FDataRec.Data := nil;
         FDataRec.size := 0;
+        FDataRec.Data := nil;
       end;
     except
       FreeMem(FDataRec.Data);
       FDataRec.size := 0;
+      FDataRec.Data := nil;
       raise;
     end;
   end
@@ -952,13 +989,13 @@ end;
 constructor TMemFieldData.Create;
 begin
   inherited;
-  FillChar(FDataRec, sizeof(FDataRec), 0);
+  //Don't think this is necessary, fields initially set to 0.
+  ClearUninitRec(FDataRec);
 end;
 
 destructor TMemFieldData.Destroy;
 begin
-  if FDataRec.FieldType = ftBlob then
-    FreeMem(FDataRec.Data);
+  ClearUsedRec(FDataRec);
   inherited;
 end;
 
@@ -1007,21 +1044,21 @@ begin
   end;
 end;
 
-procedure TMemEntityMetadataItem.ToStream(Stream: TStream);
+procedure TMemEntityMetadataItem.ToStream(Stream: TStream; const WDets: TMemDBCompatOptions);
 begin
   WrTag(Stream, mstEntityMetadataStart);
   WrStreamString(Stream, FEntityName);
   WrTag(Stream, mstEntityMetadataEnd);
 end;
 
-procedure TMemEntityMetadataItem.FromStream(Stream: TStream);
+procedure TMemEntityMetadataItem.FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 begin
   ExpectTag(Stream, mstEntityMetadataStart);
   FEntityName := RdStreamString(Stream);
   ExpectTag(Stream, mstEntityMetadataEnd);
 end;
 
-procedure TMemEntityMetadataItem.CheckSameAsStream(Stream: TStream);
+procedure TMemEntityMetadataItem.CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 var
   SS: string;
 begin
@@ -1088,30 +1125,30 @@ begin
   inherited;
 end;
 
-procedure TMemTableMetadataItem.ToStream(Stream: TStream);
+procedure TMemTableMetadataItem.ToStream(Stream: TStream; const WDets: TMemDBCompatOptions);
 begin
   WrTag(Stream, mstTableMetadataStart);
   inherited;
-  FFieldDefs.ToStream(Stream);
-  FIndexDefs.ToStream(Stream);
+  FFieldDefs.ToStream(Stream, WDets);
+  FIndexDefs.ToStream(Stream, WDets);
   WrTag(Stream, mstTableMetadataEnd);
 end;
 
-procedure TMemTableMetadataItem.FromStream(Stream: TStream);
+procedure TMemTableMetadataItem.FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 begin
   ExpectTag(Stream, mstTableMetadataStart);
   inherited;
-  FFieldDefs.FromStream(Stream);
-  FIndexDefs.FromStream(Stream);
+  FFieldDefs.FromStream(Stream, RDets);
+  FIndexDefs.FromStream(Stream, RDets);
   ExpectTag(Stream, mstTableMetadataEnd);
 end;
 
-procedure TMemTableMetadataItem.CheckSameAsStream(Stream: TStream);
+procedure TMemTableMetadataItem.CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 begin
   ExpectTag(Stream, mstTableMetadataStart);
   inherited;
-  FFieldDefs.CheckSameAsStream(Stream);
-  FIndexDefs.CheckSameAsStream(Stream);
+  FFieldDefs.CheckSameAsStream(Stream, RDets);
+  FIndexDefs.CheckSameAsStream(Stream, RDets);
   ExpectTag(Stream, mstTableMetadataEnd);
 end;
 
@@ -1156,44 +1193,63 @@ begin
   end;
 end;
 
-procedure TMemForeignKeyMetadataItem.ToStream(Stream: TStream);
+procedure TMemForeignKeyMetadataItem.ToStream(Stream: TStream; const WDets: TMemDBCompatOptions);
 begin
-  WrTag(Stream, mstFKMetadataStart);
+  WrTag(Stream, mstFKMetadataStart2);
   inherited;
   WrStreamString(Stream, FTableReferer);
   WrStreamString(Stream, FIndexReferer);
   WrStreamString(Stream, FTableReferred);
   WrStreamString(Stream, FIndexReferred);
+  Stream.WriteBuffer(FStrictMatch, sizeof(FStrictMatch));
   WrTag(Stream, mstFKMetadataEnd);
 end;
 
-procedure TMemForeignKeyMetadataItem.FromStream(Stream: TStream);
+procedure TMemForeignKeyMetadataItem.FromStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
+var
+  Tag: TMemStreamTag;
 begin
-  ExpectTag(Stream, mstFKMetadataStart);
+  Tag := RdTag(Stream);
+  if not (Tag in [mstFKMetadataStart, mstFKMetadataStart2]) then
+    raise EMemDBException.Create(S_BAD_TAG);
   inherited;
   FTableReferer := RdStreamString(Stream);
   FIndexReferer := RdStreamString(Stream);
   FTableReferred := RdStreamString(Stream);
   FIndexReferred := RdStreamString(Stream);
+  if Tag = mstFKMetadataStart2 then
+    Stream.ReadBuffer(FStrictMatch, sizeof(FStrictMatch))
+  else
+    FStrictMatch := true;
   ExpectTag(Stream, mstFKMetadataEnd);
 end;
 
-procedure TMemForeignKeyMetadataItem.CheckSameAsStream(Stream: TStream);
+procedure TMemForeignKeyMetadataItem.CheckSameAsStream(Stream: TStream; const RDets: TMemDBJournalReplayDetails);
 var
   LclTableReferer,
   LclIndexReferer,
   LclTableReferred,
   LclIndexReferred: string;
+  LclStrict: boolean;
+  Tag: TMemStreamTag;
+
 begin
-  ExpectTag(Stream, mstFKMetadataStart);
+  Tag := RdTag(Stream);
+  if not (Tag in [mstFKMetadataStart, mstFKMetadataStart2]) then
+    raise EMemDBException.Create(S_BAD_TAG);
   inherited;
   LclTableReferer := RdStreamString(Stream);
   LclIndexReferer := RdStreamString(Stream);
   LclTableReferred := RdStreamString(Stream);
   LclIndexReferred := RdStreamString(Stream);
+  if Tag = mstFKMetadataStart2 then
+    Stream.ReadBuffer(LclStrict, sizeof(LclStrict))
+  else
+    LclStrict := true;
   if (CompareStr(LclTableReferer, FTableReferer) <> 0) or
     (CompareStr(LclIndexReferer, FIndexReferer) <> 0) or
     (CompareStr(LclTableReferred, FTableReferred) <> 0) or
+    (LclStrict <> FStrictMatch) or
     (CompareStr(LclIndexReferred, FIndexReferred) <> 0) then
     raise EMemDBException.Create(S_JOURNAL_REPLAY_INCONSISTENT);
   ExpectTag(Stream, mstFKMetadataEnd);

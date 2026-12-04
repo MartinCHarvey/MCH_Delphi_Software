@@ -84,7 +84,11 @@ type
                    ftUnicodeString, ftDouble, ftBlob, ftGuid);
   TMDBFieldTypeSet = set of TMDBFieldType;
 
-  TMDBIndexAttr = (iaUnique, iaNotEmpty);
+  TMDBIndexAttr = (iaUnique, iaNotZero, iaNotNull);
+const
+  iaNotEmpty = iaNotZero deprecated;
+
+type
   TMDBIndexAttrs = set of TMDBIndexAttr;
   TMDBFieldNames = array of string;
 
@@ -115,6 +119,7 @@ type
   //The actual data records for cells.
   TMemDbFieldDataRec = record
     sVal: string; //Unfortunately no long strings in variant record parts.
+    Null: boolean;
   case FieldType: TMDBFieldType of
     ftUnicodeString: (); //Nothing.
     ftInteger: (i32Val: integer);
@@ -140,7 +145,16 @@ type
   function DataRecsSame(const S, O: TMemDBFieldDataRec): boolean;
   function CopyFieldNames(const S: TMDBFieldNames): TMDBFieldNames;
   function FieldNamesSame(const A, B: TMDBFieldNames): boolean;
+  //NB. Does not copy blob data, intended for ephermeral copies (e.g. search vals)
+  //only.
   function CopyDataRecs(const A:TMemDbFieldDataRecs): TMemDbFieldDataRecs;
+
+  //Assumes pointing at un-init memory,
+  //appart from sVal's automatically uStrClr
+  procedure ClearUninitRec(var R: TMemDBFieldDataRec);
+  //Assumes pointing at previousy init/used memory.
+  procedure ClearUsedRec(var R: TMemDBFieldDataRec);
+
 
   function CopyFieldOffsets(A: TFieldOffsets): TFieldOffsets;
 
@@ -230,6 +244,24 @@ type
     MaxParallel: integer;
   end;
 
+  TMemDBCompatOptions = record
+    SQLHandleNulls: boolean;
+  end;
+
+  TMemDBStartOptions = record
+    RootLocation: string;
+    JournalType: TMemDBJournalType;
+    DefaultStorageMode: TTempStorageMode;
+    AsyncLoad: boolean;
+    AutoInitialCheckpoint: boolean;
+    Compat: TMemDBCompatOptions;
+  end;
+
+  TMemDBJournalReplayDetails = record
+    Initial: boolean;
+    Compat: TMemDBCompatOptions;
+  end;
+
 const
   TMemDBPhaseStrings: array[TMemDBPhase] of string =
     ('Null',
@@ -279,7 +311,7 @@ const
 
 
 var
-  AllIndexAttrs: TMDBIndexAttrs;
+  AllIndexAttrs, V4IndexAttrs: TMDBIndexAttrs;
   MemDBXlateExceptions: array [0..1] of TExceptionHandlerChain;
   MemDBRecordAndSwallowExceptions: array [0..1] of TExceptionHandlerChain;
 
@@ -312,6 +344,8 @@ function CleardownOptSet: TOptimizeSet;
 
 function NoOptimizePolicies: TOptimizePolicies;
 function DefaultOptimizePolicies: TOptimizePolicies;
+
+function DefaultStartupOpts: TMemDBStartOptions;
 
 {$IFDEF DBG_UNDER_COMMIT_LOCK}
 var
@@ -364,14 +398,14 @@ begin
      DoOpt := false;
    end;
    if DoOpt then
-    result := result + [Opt];
+    Include(result, Opt);
   end;
   if InitFirstTrans or InitNextTrans then
     result:= result + [optGuaranteedSerial, optCommitOnlySerial]
   else if (Mode = amWriteExclusive) then
-    result := result + [optCommitOnlySerial];
+    Include(result, optCommitOnlySerial);
   if LowMemory then
-    result := result + [optLowMemory];
+    Include(result, optLowMemory);
 end;
 
 function EmptyOptimizeSet: TOptimizeSet;
@@ -432,6 +466,22 @@ begin
   begin
     Assert(false);
     result.MaxParallel := 1;
+  end;
+end;
+
+function DefaultStartupOpts: TMemDBStartOptions;
+begin
+  FillChar(result, sizeof(result), 0);
+  with result do
+  begin
+    RootLocation := '';
+    JournalType := jtV2;
+    DefaultStorageMode := tsmMemory;
+    AsyncLoad := false;
+    AutoInitialCheckpoint := true;
+    //Unless otherwise specified, assume the user app is dumb, and doesn't
+    //know fields can be NULL.
+    Compat.SQLHandleNulls := false;
   end;
 end;
 
@@ -590,6 +640,31 @@ begin
       end;
 end;
 
+procedure ClearUninitRec(var R: TMemDBFieldDataRec);
+begin
+  R.sVal := '';
+  FillChar(R, sizeof(R), 0);
+end;
+
+procedure ClearUsedRec(var R: TMemDbFieldDataRec);
+begin
+  R.sVal := '';
+  if R.FieldType = ftBlob then
+  begin
+    if R.Null then
+    begin
+      Assert(R.size = 0);
+      Assert(not Assigned(R.Data));
+    end
+    else
+    begin
+      Assert(Assigned(R.Data) = (R.size <> 0));
+      if Assigned(R.Data) then
+        FreeMem(R.Data);
+    end;
+  end;
+  FillChar(R, sizeof(R), 0);
+end;
 
 function CopyDataRecs(const A:TMemDbFieldDataRecs): TMemDbFieldDataRecs;
 var
@@ -602,8 +677,9 @@ end;
 
 function DataRecsSame(const S, O: TMemDBFieldDataRec): boolean;
 begin
-  result := (S.FieldType = O.FieldType);
-  if result then
+  result := (S.FieldType = O.FieldType)
+    and (S.Null = O.Null);
+  if result and not S.Null then
   begin
     case S.FieldType of
       ftInteger: result := S.i32Val = O.i32Val;
@@ -635,7 +711,16 @@ var
 begin
   result := [];
   for A := Low(A) to High(A) do
-    result := result + [A];
+    Include(result, A);
+end;
+
+function GetV4IndexAttrs: TMDBIndexAttrs;
+var
+  A: TMDBIndexAttr;
+begin
+  result := [];
+  for A := Low(A) to iaNotZero do
+    Include(result, A);
 end;
 
 function CopyFieldOffsets(A: TFieldOffsets): TFieldOffsets;
@@ -776,6 +861,7 @@ initialization
 {$ENDIF}
 
   AllIndexAttrs := GetAllIndexAttrs;
+  V4IndexAttrs := GetV4IndexAttrs;
   with MemDBXlateExceptions[0] do
   begin
     FilterFunc := MemDBGeneralFilterExceptions;

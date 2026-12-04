@@ -292,115 +292,127 @@ var
 begin
   if OwnRec.FieldType <> OtherRec.FieldType then
     raise EMemDBInternalException.Create(S_INDEXING_INTERNAL_FIELD_TYPE_1);
-  case OwnRec.FieldType of
-    ftInteger:
-      if OtherRec.i32Val > OwnRec.i32Val then
-        result := 1
-      else if OtherRec.i32Val < OwnRec.i32Val then
-        result := -1
-      else
-        result := 0;
-    ftCardinal:
-      if OtherRec.u32Val > OwnRec.u32Val then
-        result := 1
-      else if OtherRec.u32Val < OwnRec.u32Val then
-        result := -1
-      else
-        result := 0;
-    ftInt64:
-      if OtherRec.i64Val > OwnRec.i64Val then
-        result := 1
-      else if OtherRec.i64Val < OwnRec.i64Val then
-        result := -1
-      else
-        result := 0;
-    ftUint64:
-      if OtherRec.u64Val > OwnRec.u64Val then
-        result := 1
-      else if OtherRec.u64Val < OwnRec.u64Val then
-        result := -1
-      else
-        result := 0;
-    ftUnicodeString: result := CompareStr(OtherRec.sVal, OwnRec.sVal);
-    ftDouble:
-    begin
-      if OwnRec.dVal.IsNan then
-      begin
-        if OtherRec.dVal.IsNan then
-          result := 0
+  if OwnRec.Null <> OtherRec.Null then
+  begin
+    if OwnRec.Null then
+      result := 1
+    else
+      result := -1;
+  end
+  else if OwnRec.Null then
+       result := 0
+  else
+  begin
+    case OwnRec.FieldType of
+      ftInteger:
+        if OtherRec.i32Val > OwnRec.i32Val then
+          result := 1
+        else if OtherRec.i32Val < OwnRec.i32Val then
+          result := -1
         else
-          result := -1;
-      end
-      else if OtherRec.dVal.IsNan then
-        result := 1
-      else if OtherRec.dVal > OwnRec.dVal then
-        result := 1
-      else if OtherRec.dVal < OwnRec.dVal then
-        result := -1
-      else
-        result := 0;
-    end;
-    ftGuid: result := CompareGuids(OtherRec.gVal, OwnRec.gVal);
-    ftBlob:
-    begin
-      if OtherRec.size > OwnRec.size then
-        result := 1
-      else if OtherRec.size < OwnRec.Size then
-        result := -1
-      else
+          result := 0;
+      ftCardinal:
+        if OtherRec.u32Val > OwnRec.u32Val then
+          result := 1
+        else if OtherRec.u32Val < OwnRec.u32Val then
+          result := -1
+        else
+          result := 0;
+      ftInt64:
+        if OtherRec.i64Val > OwnRec.i64Val then
+          result := 1
+        else if OtherRec.i64Val < OwnRec.i64Val then
+          result := -1
+        else
+          result := 0;
+      ftUint64:
+        if OtherRec.u64Val > OwnRec.u64Val then
+          result := 1
+        else if OtherRec.u64Val < OwnRec.u64Val then
+          result := -1
+        else
+          result := 0;
+      ftUnicodeString: result := CompareStr(OtherRec.sVal, OwnRec.sVal);
+      ftDouble:
       begin
-        Assert(Assigned(OwnRec.Data) = Assigned(OtherRec.Data));
-        result := 0;
-        if Assigned(OwnRec.Data) then
+        if OwnRec.dVal.IsNan then
         begin
-          OwnP := OwnRec.Data;
-          OtherP := OtherRec.Data;
-          Cnt := OwnRec.size;
-          while (result = 0) and (Cnt > 0) do
+          if OtherRec.dVal.IsNan then
+            result := 0
+          else
+            result := -1;
+        end
+        else if OtherRec.dVal.IsNan then
+          result := 1
+        else if OtherRec.dVal > OwnRec.dVal then
+          result := 1
+        else if OtherRec.dVal < OwnRec.dVal then
+          result := -1
+        else
+          result := 0;
+      end;
+      ftGuid: result := CompareGuids(OtherRec.gVal, OwnRec.gVal);
+      ftBlob:
+      begin
+        if OtherRec.size > OwnRec.size then
+          result := 1
+        else if OtherRec.size < OwnRec.Size then
+          result := -1
+        else
+        begin
+          Assert(Assigned(OwnRec.Data) = Assigned(OtherRec.Data));
+          result := 0;
+          if Assigned(OwnRec.Data) then
           begin
-            if Cnt >= sizeof(Uint64) then
+            OwnP := OwnRec.Data;
+            OtherP := OtherRec.Data;
+            Cnt := OwnRec.size;
+            while (result = 0) and (Cnt > 0) do
             begin
-              Own64 := PUint64(OwnP)^;
-              Other64 := PUint64(OtherP)^;
-
-              diff := Own64 xor Other64;
-
-              if diff <> 0 then
+              if Cnt >= sizeof(Uint64) then
               begin
-                // Find index of first differing bit (LSB = byte 0)
-                idx := TrailingZeros64(diff);  // Delphi intrinsic
-                // Convert bit index → byte index (0..7)
-                shift := idx and not 7;  // round down to multiple of 8
-                OwnB := (Own64 shr shift) and $FF;
-                OtherB := (Other64 shr shift) and $FF;
+                Own64 := PUint64(OwnP)^;
+                Other64 := PUint64(OtherP)^;
+
+                diff := Own64 xor Other64;
+
+                if diff <> 0 then
+                begin
+                  // Find index of first differing bit (LSB = byte 0)
+                  idx := TrailingZeros64(diff);  // Delphi intrinsic
+                  // Convert bit index → byte index (0..7)
+                  shift := idx and not 7;  // round down to multiple of 8
+                  OwnB := (Own64 shr shift) and $FF;
+                  OtherB := (Other64 shr shift) and $FF;
+                  if OtherB > OwnB then
+                    result := 1
+                  else
+                    result := -1;
+                end;
+                Inc(OwnP, sizeof(Uint64));
+                Inc(OtherP, sizeof(Uint64));
+                Dec(Cnt, sizeof(Uint64));
+              end
+              else
+              begin
+                OwnB := OwnP^;
+                OtherB := OtherP^;
                 if OtherB > OwnB then
                   result := 1
-                else
+                else if OtherB < OwnB then
                   result := -1;
-              end;
-              Inc(OwnP, sizeof(Uint64));
-              Inc(OtherP, sizeof(Uint64));
-              Dec(Cnt, sizeof(Uint64));
-            end
-            else
-            begin
-              OwnB := OwnP^;
-              OtherB := OtherP^;
-              if OtherB > OwnB then
-                result := 1
-              else if OtherB < OwnB then
-                result := -1;
-              Inc(OwnP);
-              Inc(OtherP);
-              Dec(Cnt);
-            end
+                Inc(OwnP);
+                Inc(OtherP);
+                Dec(Cnt);
+              end
+            end;
           end;
         end;
       end;
+    else
+      raise EMemDBInternalException.Create(S_INDEXING_INTERNAL_FIELD_TYPE_2);
+      result := 0;
     end;
-  else
-    raise EMemDBInternalException.Create(S_INDEXING_INTERNAL_FIELD_TYPE_2);
-    result := 0;
   end;
 end;
 

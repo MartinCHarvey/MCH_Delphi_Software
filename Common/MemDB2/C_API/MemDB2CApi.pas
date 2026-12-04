@@ -49,6 +49,10 @@ IN THE SOFTWARE.
     blobs use caller supplied buffers: pass a NULL buffer to query the size.
   * Blobs: copied in both directions; no memory ownership crosses the API.
     Blobs can be read whole or as a leading part, and used in search keys.
+  * NULLs: only in SQL NULL mode (MDB_OPEN_SQL_NULLS). Typed reads of a NULL
+    field return MDB_ERR_NULL; mdb_data_read_is_null / mdb_data_write_null /
+    mdb_key_add_null handle NULLs explicitly. In compatibility mode (the
+    default) MemDB2 itself hides NULLs, as for Delphi callers.
 }
 
 interface
@@ -61,7 +65,10 @@ const
   //name would clash with the function mdb_api_version.
   //1: first release. 2: mdb_data_read_blob_prefix, mdb_key_add_blob.
   //3: mdb_db_open_ex, mdb_db_checkpoint_ex.
-  MDB_CAPI_VERSION = 3;
+  //4: SQL NULLs (MDB_OPEN_SQL_NULLS, MDB_ERR_NULL, mdb_data_read_is_null,
+  //   mdb_data_write_null, mdb_key_add_null), MDB_INDEX_NOT_NULL,
+  //   foreign key strict matching (mdb_fk_get/set_strict_match).
+  MDB_CAPI_VERSION = 4;
 
   //Status codes.
   MDB_OK = 0;
@@ -79,6 +86,7 @@ const
   MDB_ERR_INTERNAL = -13;
   MDB_ERR_DB = -14;
   MDB_ERR_OUT_OF_MEMORY = -15;
+  MDB_ERR_NULL = -16;
   MDB_ERR_UNEXPECTED = -99;
 
   //Field types (mdb_field_type).
@@ -114,7 +122,9 @@ const
 
   //Index attribute flags.
   MDB_INDEX_UNIQUE = 1;
-  MDB_INDEX_NOT_EMPTY = 2;
+  MDB_INDEX_NOT_ZERO = 2;
+  MDB_INDEX_NOT_EMPTY = MDB_INDEX_NOT_ZERO; //Old name.
+  MDB_INDEX_NOT_NULL = 4;
 
   //Session temporary storage.
   MDB_TEMP_MEMORY = 0;
@@ -135,6 +145,7 @@ const
   //mdb_db_open_ex flags.
   MDB_OPEN_ASYNC = 1;
   MDB_OPEN_NO_AUTO_CHECKPOINT = 2;
+  MDB_OPEN_SQL_NULLS = 4;
 
   //mdb_db_checkpoint_ex flags.
   MDB_CHECKPOINT_ASYNC = 1;
@@ -236,6 +247,8 @@ function mdb_data_write_double(data: TMDBHandle; field: PAnsiChar; value: Double
 function mdb_data_write_guid(data: TMDBHandle; field: PAnsiChar; value: PMDBGuid): Integer; cdecl;
 function mdb_data_write_string(data: TMDBHandle; field: PAnsiChar; value: PAnsiChar): Integer; cdecl;
 function mdb_data_write_blob(data: TMDBHandle; field: PAnsiChar; value: Pointer; len: TMDBSize): Integer; cdecl;
+function mdb_data_read_is_null(data: TMDBHandle; field: PAnsiChar; out_is_null: PMDBInt32): Integer; cdecl;
+function mdb_data_write_null(data: TMDBHandle; field: PAnsiChar): Integer; cdecl;
 
 { Search keys }
 function mdb_key_create(out_key: PMDBHandle): Integer; cdecl;
@@ -249,6 +262,7 @@ function mdb_key_add_double(key: TMDBHandle; value: Double): Integer; cdecl;
 function mdb_key_add_guid(key: TMDBHandle; value: PMDBGuid): Integer; cdecl;
 function mdb_key_add_string(key: TMDBHandle; value: PAnsiChar): Integer; cdecl;
 function mdb_key_add_blob(key: TMDBHandle; value: Pointer; len: TMDBSize): Integer; cdecl;
+function mdb_key_add_null(key: TMDBHandle; field_type: Integer): Integer; cdecl;
 
 { Foreign keys }
 function mdb_fk_set_referencing_child(fk: TMDBHandle; table_name, index_name: PAnsiChar): Integer; cdecl;
@@ -257,6 +271,8 @@ function mdb_fk_get_child_table(fk: TMDBHandle; buf: PAnsiChar; buf_size: TMDBSi
 function mdb_fk_get_child_index(fk: TMDBHandle; buf: PAnsiChar; buf_size: TMDBSize; out_len: PMDBSize): Integer; cdecl;
 function mdb_fk_get_parent_table(fk: TMDBHandle; buf: PAnsiChar; buf_size: TMDBSize; out_len: PMDBSize): Integer; cdecl;
 function mdb_fk_get_parent_index(fk: TMDBHandle; buf: PAnsiChar; buf_size: TMDBSize; out_len: PMDBSize): Integer; cdecl;
+function mdb_fk_get_strict_match(fk: TMDBHandle; out_strict: PMDBInt32): Integer; cdecl;
+function mdb_fk_set_strict_match(fk: TMDBHandle; strict_match: Integer): Integer; cdecl;
 
 { String lists }
 function mdb_strlist_count(list: TMDBHandle; out_count: PMDBInt32): Integer; cdecl;
@@ -372,6 +388,7 @@ var
   P: Pointer;
 begin
   //MemDB2 expects Data = nil exactly when size = 0.
+  ClearUninitRec(Rec);
   P := nil;
   if Len > 0 then
     GetMem(P, Len);
@@ -775,13 +792,15 @@ end;
 
 function ToIndexAttrs(V: Integer): TMDBIndexAttrs;
 begin
-  if (V and not (MDB_INDEX_UNIQUE or MDB_INDEX_NOT_EMPTY)) <> 0 then
+  if (V and not (MDB_INDEX_UNIQUE or MDB_INDEX_NOT_ZERO or MDB_INDEX_NOT_NULL)) <> 0 then
     RaiseCApi(MDB_ERR_INVALID_ARG, 'Unknown index attribute flags.');
   result := [];
   if (V and MDB_INDEX_UNIQUE) <> 0 then
     Include(result, iaUnique);
-  if (V and MDB_INDEX_NOT_EMPTY) <> 0 then
-    Include(result, iaNotEmpty);
+  if (V and MDB_INDEX_NOT_ZERO) <> 0 then
+    Include(result, iaNotZero);
+  if (V and MDB_INDEX_NOT_NULL) <> 0 then
+    Include(result, iaNotNull);
 end;
 
 function FromIndexAttrs(A: TMDBIndexAttrs): Integer;
@@ -789,8 +808,10 @@ begin
   result := 0;
   if iaUnique in A then
     result := result or MDB_INDEX_UNIQUE;
-  if iaNotEmpty in A then
-    result := result or MDB_INDEX_NOT_EMPTY;
+  if iaNotZero in A then
+    result := result or MDB_INDEX_NOT_ZERO;
+  if iaNotNull in A then
+    result := result or MDB_INDEX_NOT_NULL;
 end;
 
 function FromPhase(P: TMemDBPhase): Integer;
@@ -964,15 +985,26 @@ end;
 
 { Field value helpers }
 
+procedure RaiseNull(const FieldName: string);
+begin
+  RaiseCApi(MDB_ERR_NULL, 'Field "' + FieldName + '" is NULL.');
+end;
+
+{ Typed read. A NULL (SQL NULL mode only) raises MDB_ERR_NULL. }
 function ReadRec(H: TMDBHandle; Field: PAnsiChar; Expect: TMDBFieldType): TMemDbFieldDataRec;
+var
+  FieldName: string;
 begin
   Assert(Expect <> ftBlob);
-  result.Data := nil;
-  result.size := 0;
-  GetData(H).ReadField(InStr(Field, 'field'), result);
+  ClearUninitRec(result);
+  result.FieldType := Expect;
+  FieldName := InStr(Field, 'field');
+  GetData(H).ReadField(FieldName, result);
   if result.FieldType <> Expect then
     RaiseCApi(MDB_ERR_TYPE_MISMATCH, Format('Field is type %d, not the type requested.',
       [FromFieldType(result.FieldType)]));
+  if result.Null then
+    RaiseNull(FieldName);
 end;
 
 procedure WriteRec(H: TMDBHandle; Field: PAnsiChar; const Rec: TMemDbFieldDataRec);
@@ -1096,21 +1128,28 @@ var
   DB: TMemDB;
   Root: string;
   Msg: string;
-  Async, AutoChk: boolean;
+  Async: boolean;
+  Opts: TMemDBStartOptions;
 begin
   try
     CheckOut(out_db, 'out_db');
     out_db^ := 0;
-    if (flags and not (MDB_OPEN_ASYNC or MDB_OPEN_NO_AUTO_CHECKPOINT)) <> 0 then
+    if (flags and not (MDB_OPEN_ASYNC or MDB_OPEN_NO_AUTO_CHECKPOINT
+      or MDB_OPEN_SQL_NULLS)) <> 0 then
       RaiseCApi(MDB_ERR_INVALID_ARG, 'Unknown flags in mdb_db_open_ex.');
     Async := (flags and MDB_OPEN_ASYNC) <> 0;
-    AutoChk := (flags and MDB_OPEN_NO_AUTO_CHECKPOINT) = 0;
     Root := InStr(path, 'path');
+    Opts := DefaultStartupOpts;
+    Opts.RootLocation := Root;
+    Opts.JournalType := jtV2;
+    Opts.AsyncLoad := Async;
+    Opts.AutoInitialCheckpoint := (flags and MDB_OPEN_NO_AUTO_CHECKPOINT) = 0;
+    Opts.Compat.SQLHandleNulls := (flags and MDB_OPEN_SQL_NULLS) <> 0;
     DB := TMemDB.Create;
     try
       //Asynchronous InitDB returns false once loading has started: that is
       //not a failure. The outcome shows up later in the DB phase.
-      if not DB.InitDB(Root, jtV2, Async, AutoChk) and not Async then
+      if not DB.InitDB(Opts) and not Async then
       begin
         Msg := DB.LastError;
         if Length(Msg) = 0 then
@@ -1702,6 +1741,7 @@ function mdb_data_read_int32(data: TMDBHandle; field: PAnsiChar; out_value: PMDB
 begin
   try
     CheckOut(out_value, 'out_value');
+    out_value^ := 0;
     out_value^ := ReadRec(data, field, ftInteger).i32Val;
     result := Ok;
   except
@@ -1713,6 +1753,7 @@ function mdb_data_read_uint32(data: TMDBHandle; field: PAnsiChar; out_value: PMD
 begin
   try
     CheckOut(out_value, 'out_value');
+    out_value^ := 0;
     out_value^ := ReadRec(data, field, ftCardinal).u32Val;
     result := Ok;
   except
@@ -1724,6 +1765,7 @@ function mdb_data_read_int64(data: TMDBHandle; field: PAnsiChar; out_value: PMDB
 begin
   try
     CheckOut(out_value, 'out_value');
+    out_value^ := 0;
     out_value^ := ReadRec(data, field, ftInt64).i64Val;
     result := Ok;
   except
@@ -1735,6 +1777,7 @@ function mdb_data_read_uint64(data: TMDBHandle; field: PAnsiChar; out_value: PMD
 begin
   try
     CheckOut(out_value, 'out_value');
+    out_value^ := 0;
     out_value^ := ReadRec(data, field, ftUint64).u64Val;
     result := Ok;
   except
@@ -1746,6 +1789,7 @@ function mdb_data_read_double(data: TMDBHandle; field: PAnsiChar; out_value: PMD
 begin
   try
     CheckOut(out_value, 'out_value');
+    out_value^ := 0;
     out_value^ := ReadRec(data, field, ftDouble).dVal;
     result := Ok;
   except
@@ -1757,6 +1801,7 @@ function mdb_data_read_guid(data: TMDBHandle; field: PAnsiChar; out_value: PMDBG
 begin
   try
     CheckOut(out_value, 'out_value');
+    FillChar(out_value^, sizeof(TGUID), 0);
     out_value^ := ReadRec(data, field, ftGuid).gVal;
     result := Ok;
   except
@@ -1769,6 +1814,7 @@ function mdb_data_read_string(data: TMDBHandle; field: PAnsiChar; buf: PAnsiChar
 begin
   try
     CheckOut(out_len, 'out_len');
+    out_len^ := 0;
     OutStr(ReadRec(data, field, ftUnicodeString).sVal, buf, buf_size, out_len);
     result := Ok;
   except
@@ -1786,14 +1832,17 @@ var
 begin
   try
     CheckOut(out_len, 'out_len');
+    out_len^ := 0;
     D := GetData(data);
     FieldName := InStr(field, 'field');
     //First pass: size query (MemDB2 copies nothing when Data is nil).
-    Rec.Data := nil;
-    Rec.size := 0;
+    ClearUninitRec(Rec);
+    Rec.FieldType := ftBlob;
     D.ReadField(FieldName, Rec);
     if Rec.FieldType <> ftBlob then
       RaiseCApi(MDB_ERR_TYPE_MISMATCH, 'Field is not a blob.');
+    if Rec.Null then
+      RaiseNull(FieldName);
     Needed := Rec.size;
     if Needed > High(TMDBSize) then
       RaiseCApi(MDB_ERR_BUFFER_TOO_SMALL, 'Blob too large for this process.');
@@ -1835,11 +1884,13 @@ begin
     D := GetData(data);
     FieldName := InStr(field, 'field');
     //Size query (MemDB2 copies nothing when Data is nil).
-    Rec.Data := nil;
-    Rec.size := 0;
+    ClearUninitRec(Rec);
+    Rec.FieldType := ftBlob;
     D.ReadField(FieldName, Rec);
     if Rec.FieldType <> ftBlob then
       RaiseCApi(MDB_ERR_TYPE_MISMATCH, 'Field is not a blob.');
+    if Rec.Null then
+      RaiseNull(FieldName);
     Total := Rec.size;
     if Assigned(out_total) then
       out_total^ := Total;
@@ -1864,6 +1915,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftInteger;
     Rec.i32Val := value;
     WriteRec(data, field, Rec);
@@ -1878,6 +1930,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftCardinal;
     Rec.u32Val := value;
     WriteRec(data, field, Rec);
@@ -1892,6 +1945,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftInt64;
     Rec.i64Val := value;
     WriteRec(data, field, Rec);
@@ -1906,6 +1960,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftUint64;
     Rec.u64Val := value;
     WriteRec(data, field, Rec);
@@ -1920,6 +1975,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftDouble;
     Rec.dVal := value;
     WriteRec(data, field, Rec);
@@ -1934,6 +1990,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     CheckOut(value, 'value');
     Rec.FieldType := ftGuid;
     Rec.gVal := value^;
@@ -1949,6 +2006,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftUnicodeString;
     Rec.sVal := InStr(value, 'value');
     WriteRec(data, field, Rec);
@@ -1963,6 +2021,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     if (len > 0) and not Assigned(value) then
       RaiseCApi(MDB_ERR_INVALID_ARG, 'value must not be NULL when len > 0.');
     Rec.FieldType := ftBlob;
@@ -1973,6 +2032,47 @@ begin
     Rec.size := len;
     //MemDB2 copies the bytes; the caller keeps ownership of value.
     WriteRec(data, field, Rec);
+    result := Ok;
+  except
+    result := Fail(ExceptObject);
+  end;
+end;
+
+{ Works in both modes. In compatibility mode MemDB2 never reports NULL. }
+function mdb_data_read_is_null(data: TMDBHandle; field: PAnsiChar; out_is_null: PMDBInt32): Integer;
+var
+  Rec: TMemDbFieldDataRec;
+begin
+  try
+    ClearUninitRec(Rec);
+    CheckOut(out_is_null, 'out_is_null');
+    out_is_null^ := 0;
+    //Blob fields: Data stays nil, so this is only a size query.
+    GetData(data).ReadField(InStr(field, 'field'), Rec);
+    out_is_null^ := Ord(Rec.Null);
+    result := Ok;
+  except
+    result := Fail(ExceptObject);
+  end;
+end;
+
+{ SQL NULL mode only: MemDB2 refuses (MDB_ERR_API) in compatibility mode. }
+function mdb_data_write_null(data: TMDBHandle; field: PAnsiChar): Integer;
+var
+  D: TMemAPITableData;
+  FieldName: string;
+  Cur, Rec: TMemDbFieldDataRec;
+begin
+  try
+    ClearUninitRec(Cur);
+    ClearUninitRec(Rec);
+    D := GetData(data);
+    FieldName := InStr(field, 'field');
+    //Find the field's type (for a blob, Data stays nil: size query only).
+    D.ReadField(FieldName, Cur);
+    Rec.FieldType := Cur.FieldType;
+    Rec.Null := true;
+    D.WriteField(FieldName, Rec);
     result := Ok;
   except
     result := Fail(ExceptObject);
@@ -2029,6 +2129,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftInteger;
     Rec.i32Val := value;
     AddKey(key, Rec);
@@ -2043,6 +2144,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftCardinal;
     Rec.u32Val := value;
     AddKey(key, Rec);
@@ -2057,6 +2159,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftInt64;
     Rec.i64Val := value;
     AddKey(key, Rec);
@@ -2071,6 +2174,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftUint64;
     Rec.u64Val := value;
     AddKey(key, Rec);
@@ -2085,6 +2189,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftDouble;
     Rec.dVal := value;
     AddKey(key, Rec);
@@ -2099,6 +2204,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     CheckOut(value, 'value');
     Rec.FieldType := ftGuid;
     Rec.gVal := value^;
@@ -2114,6 +2220,7 @@ var
   Rec: TMemDbFieldDataRec;
 begin
   try
+    ClearUninitRec(Rec);
     Rec.FieldType := ftUnicodeString;
     Rec.sVal := InStr(value, 'value');
     AddKey(key, Rec);
@@ -2130,6 +2237,23 @@ begin
       RaiseCApi(MDB_ERR_INVALID_ARG, 'value must not be NULL when len > 0.');
     //The key keeps its own copy; the caller keeps ownership of value.
     GetKey(key).AddBlob(value, len);
+    result := Ok;
+  except
+    result := Fail(ExceptObject);
+  end;
+end;
+
+{ Matches NULL fields in an index search (SQL NULL mode). In compatibility
+  mode MemDB2 refuses a NULL search value when the search is made. }
+function mdb_key_add_null(key: TMDBHandle; field_type: Integer): Integer;
+var
+  Rec: TMemDbFieldDataRec;
+begin
+  try
+    ClearUninitRec(Rec);
+    Rec.FieldType := ToFieldType(field_type);
+    Rec.Null := true;
+    AddKey(key, Rec);
     result := Ok;
   except
     result := Fail(ExceptObject);
@@ -2198,6 +2322,27 @@ end;
 function mdb_fk_get_parent_index(fk: TMDBHandle; buf: PAnsiChar; buf_size: TMDBSize; out_len: PMDBSize): Integer;
 begin
   result := FKPart(fk, false, false, buf, buf_size, out_len);
+end;
+
+function mdb_fk_get_strict_match(fk: TMDBHandle; out_strict: PMDBInt32): Integer;
+begin
+  try
+    CheckOut(out_strict, 'out_strict');
+    out_strict^ := Ord(GetFK(fk).GetStrictMatch);
+    result := Ok;
+  except
+    result := Fail(ExceptObject);
+  end;
+end;
+
+function mdb_fk_set_strict_match(fk: TMDBHandle; strict_match: Integer): Integer;
+begin
+  try
+    GetFK(fk).SetStrictMatch(strict_match <> 0);
+    result := Ok;
+  except
+    result := Fail(ExceptObject);
+  end;
 end;
 
 { ---------------------------------------------------------------------------

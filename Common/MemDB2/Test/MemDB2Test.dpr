@@ -2,7 +2,7 @@ program MemDB2Test;
 
 uses
   FMX.Forms,
-  MemDB2TestForm in 'MemDB2TestForm.pas' {Form1},
+  MemDB2TestForm in 'MemDB2TestForm.pas' {MainForm},
   Trackables in '..\..\Tracking\Trackables.pas',
   MemDB2 in '..\MemDB2.pas',
   MemDB2Buffered in '..\MemDB2Buffered.pas',
@@ -31,12 +31,15 @@ uses
   PComp in '..\..\PComp\PComp.pas',
   MemDB2ObjectCaches in '..\MemDB2ObjectCaches.pas',
   LSLCache in '..\..\LockedSList\LSLCache.pas',
-  LockedSList in '..\..\LockedSList\LockedSList.pas';
+  LockedSList in '..\..\LockedSList\LockedSList.pas',
+  SQLForm in 'SQLForm.pas' {SQLFrm},
+  MemDB2TestMisc in 'MemDB2TestMisc.pas';
 
 {$R *.res}
 
 begin
   Application.Initialize;
-  Application.CreateForm(TForm1, Form1);
+  Application.CreateForm(TMainForm, MainForm);
+  Application.CreateForm(TSQLFrm, SQLFrm);
   Application.Run;
 end.

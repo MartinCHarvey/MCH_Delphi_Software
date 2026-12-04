@@ -65,6 +65,8 @@ EXPORTS
   mdb_data_write_guid
   mdb_data_write_string
   mdb_data_write_blob
+  mdb_data_read_is_null
+  mdb_data_write_null
   mdb_key_create
   mdb_key_clear
   mdb_key_count
@@ -76,11 +78,14 @@ EXPORTS
   mdb_key_add_guid
   mdb_key_add_string
   mdb_key_add_blob
+  mdb_key_add_null
   mdb_fk_set_referencing_child
   mdb_fk_set_referenced_parent
   mdb_fk_get_child_table
   mdb_fk_get_child_index
   mdb_fk_get_parent_table
   mdb_fk_get_parent_index
+  mdb_fk_get_strict_match
+  mdb_fk_set_strict_match
   mdb_strlist_count
   mdb_strlist_get

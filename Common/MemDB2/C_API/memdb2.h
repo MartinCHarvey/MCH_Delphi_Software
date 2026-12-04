@@ -102,6 +102,29 @@
  *   An empty blob (size 0) is a valid value, distinct from no row.
  *   Blobs can be indexed and used in search keys (mdb_key_add_blob).
  *
+ * NULLs (since API version 4)
+ *   A database opened with MDB_OPEN_SQL_NULLS works in SQL NULL mode:
+ *     - fields of a newly appended row start as NULL;
+ *     - a typed read (mdb_data_read_int32 ... _blob_prefix) of a NULL field
+ *       returns MDB_ERR_NULL, with *out_value / *out_len set to 0;
+ *     - mdb_data_read_is_null tests for NULL, mdb_data_write_null sets it,
+ *       and mdb_key_add_null searches for it;
+ *     - a UNIQUE index allows any number of rows whose key contains a NULL;
+ *       MDB_INDEX_NOT_NULL forbids NULLs in the indexed fields;
+ *     - NULLs sort before all values in an index.
+ *   Without the flag the database is in compatibility mode, for programs
+ *   written before NULLs existed:
+ *     - fields of a newly appended row start as zero / empty;
+ *     - NULLs stored by SQL NULL mode programs read as zero / empty, and
+ *       MDB_ERR_NULL is never returned;
+ *     - writing or searching for a NULL fails with MDB_ERR_API;
+ *     - new indexes get MDB_INDEX_NOT_NULL automatically;
+ *     - new foreign keys use strict matching (see Foreign keys below).
+ *   The mode belongs to the open database handle, not the files: the same
+ *   database can be opened in either mode.
+ *   Note: once a database has been written by API version 4 or later, older
+ *   versions of the DLL cannot read it.
+ *
  * Booleans
  *   Returned as int32_t: 0 = false, 1 = true.
  *
@@ -141,8 +164,13 @@
 extern "C" {
 #endif
 
-#define MDB_API_VERSION 3   /* 2: mdb_data_read_blob_prefix, mdb_key_add_blob
-                               3: mdb_db_open_ex, mdb_db_checkpoint_ex */
+#define MDB_API_VERSION 4   /* 2: mdb_data_read_blob_prefix, mdb_key_add_blob
+                               3: mdb_db_open_ex, mdb_db_checkpoint_ex
+                               4: SQL NULLs (MDB_OPEN_SQL_NULLS, MDB_ERR_NULL,
+                                  mdb_data_read_is_null, mdb_data_write_null,
+                                  mdb_key_add_null), MDB_INDEX_NOT_NULL,
+                                  mdb_fk_get_strict_match,
+                                  mdb_fk_set_strict_match */
 
 typedef uint64_t mdb_handle;
 
@@ -170,6 +198,7 @@ typedef struct mdb_guid {
 #define MDB_ERR_INTERNAL          -13   /* internal error */
 #define MDB_ERR_DB                -14   /* other database error */
 #define MDB_ERR_OUT_OF_MEMORY     -15
+#define MDB_ERR_NULL              -16   /* field is NULL (SQL NULL mode only) */
 #define MDB_ERR_UNEXPECTED        -99   /* any other failure */
 
 /* Field types. */
@@ -204,8 +233,10 @@ typedef struct mdb_guid {
 #define MDB_POS_PREVIOUS  3
 
 /* Index attribute flags (combine with |). */
-#define MDB_INDEX_UNIQUE     1
-#define MDB_INDEX_NOT_EMPTY  2
+#define MDB_INDEX_UNIQUE     1   /* rows whose key contains a NULL are exempt */
+#define MDB_INDEX_NOT_ZERO   2   /* key may not be all zero / empty (a NULL is not zero) */
+#define MDB_INDEX_NOT_EMPTY  MDB_INDEX_NOT_ZERO   /* old name */
+#define MDB_INDEX_NOT_NULL   4   /* no NULLs in the indexed fields. Since API version 4 */
 
 /* Session temporary storage. */
 #define MDB_TEMP_MEMORY  0
@@ -226,6 +257,7 @@ typedef struct mdb_guid {
 /* mdb_db_open_ex flags (combine with |). */
 #define MDB_OPEN_ASYNC               1   /* return at once; load in background */
 #define MDB_OPEN_NO_AUTO_CHECKPOINT  2   /* no automatic checkpoint on load */
+#define MDB_OPEN_SQL_NULLS           4   /* SQL NULL mode (see NULLs above). Since API version 4 */
 
 /* mdb_db_checkpoint_ex flags. */
 #define MDB_CHECKPOINT_ASYNC         1   /* see mdb_db_checkpoint_ex */
@@ -262,6 +294,8 @@ MDB_API int32_t MDB_CALL mdb_shutdown(void);
 MDB_API int32_t MDB_CALL mdb_db_open(const char *path, mdb_handle *out_db);
 
 /* As mdb_db_open, with MDB_OPEN_* flags. Since API version 3.
+     MDB_OPEN_SQL_NULLS: open in SQL NULL mode (see NULLs above). Without it
+       the database is opened in compatibility mode. Since API version 4.
      MDB_OPEN_NO_AUTO_CHECKPOINT: on load, MemDB2 normally writes a checkpoint
        when the incremental journal files have grown large relative to the
        last checkpoint. This flag turns that off (a new, empty database is
@@ -340,7 +374,8 @@ MDB_API int32_t MDB_CALL mdb_meta_rename_field(mdb_handle meta, const char *old_
 MDB_API int32_t MDB_CALL mdb_meta_field_type(mdb_handle meta, const char *name, int32_t *out_type);
 MDB_API int32_t MDB_CALL mdb_meta_field_names(mdb_handle meta, mdb_handle *out_list);
 
-/* attrs: MDB_INDEX_* flags. */
+/* attrs: MDB_INDEX_* flags. In compatibility mode MDB_INDEX_NOT_NULL is
+   added automatically (mdb_meta_index_info reports it). */
 MDB_API int32_t MDB_CALL mdb_meta_create_index(mdb_handle meta, const char *name,
                                                const char *field_name, int32_t attrs);
 MDB_API int32_t MDB_CALL mdb_meta_create_multi_index(mdb_handle meta, const char *name,
@@ -420,6 +455,14 @@ MDB_API int32_t MDB_CALL mdb_data_write_string(mdb_handle data, const char *fiel
 MDB_API int32_t MDB_CALL mdb_data_write_blob(mdb_handle data, const char *field,
                                              const void *value, size_t len);
 
+/* NULLs. Since API version 4.
+   mdb_data_read_is_null: *out_is_null = 1 if the field is NULL. Any field
+     type. Always 0 in compatibility mode.
+   mdb_data_write_null: set the field to NULL. MDB_ERR_API in compatibility
+     mode. Writing any value clears the NULL. */
+MDB_API int32_t MDB_CALL mdb_data_read_is_null(mdb_handle data, const char *field, int32_t *out_is_null);
+MDB_API int32_t MDB_CALL mdb_data_write_null(mdb_handle data, const char *field);
+
 /* ---------------------------------------------------------------------------
  * Search keys: one value per indexed field, in index order.
  * Blob key values are copied into the key, so the caller's buffer can be
@@ -440,9 +483,25 @@ MDB_API int32_t MDB_CALL mdb_key_add_guid(mdb_handle key, const mdb_guid *value)
 MDB_API int32_t MDB_CALL mdb_key_add_string(mdb_handle key, const char *value);
 /* value may be NULL only when len == 0 (empty blob). Since API version 2. */
 MDB_API int32_t MDB_CALL mdb_key_add_blob(mdb_handle key, const void *value, size_t len);
+/* A NULL key value of the given MDB_FT_* type: finds rows whose field is NULL
+   (index lookups treat NULLs as equal). Using it in a search fails with
+   MDB_ERR_API in compatibility mode. Since API version 4. */
+MDB_API int32_t MDB_CALL mdb_key_add_null(mdb_handle key, int32_t field_type);
 
 /* ---------------------------------------------------------------------------
  * Foreign keys: the child table's index references the parent table's index.
+ * The parent index must have MDB_INDEX_UNIQUE and MDB_INDEX_NOT_NULL
+ * (MDB_ERR_API otherwise). Violations are reported when the transaction
+ * commits, as MDB_ERR_CONSISTENCY.
+ *
+ * Matching of child keys that contain NULLs (since API version 4):
+ *   non-strict (SQL default / MATCH SIMPLE): a child key containing any NULL
+ *     is not checked.
+ *   strict (SQL MATCH FULL): an all-NULL child key is not checked; a partly
+ *     NULL key never matches, so it fails.
+ * New foreign keys are non-strict in SQL NULL mode and strict in
+ * compatibility mode. Keys created before API version 4 are strict.
+ * Changing the setting re-checks every child row when the transaction commits.
  * ------------------------------------------------------------------------- */
 
 MDB_API int32_t MDB_CALL mdb_fk_set_referencing_child(mdb_handle fk, const char *table_name,
@@ -453,6 +512,9 @@ MDB_API int32_t MDB_CALL mdb_fk_get_child_table(mdb_handle fk, char *buf, size_t
 MDB_API int32_t MDB_CALL mdb_fk_get_child_index(mdb_handle fk, char *buf, size_t buf_size, size_t *out_len);
 MDB_API int32_t MDB_CALL mdb_fk_get_parent_table(mdb_handle fk, char *buf, size_t buf_size, size_t *out_len);
 MDB_API int32_t MDB_CALL mdb_fk_get_parent_index(mdb_handle fk, char *buf, size_t buf_size, size_t *out_len);
+/* *out_strict: 1 = strict, 0 = non-strict. Since API version 4. */
+MDB_API int32_t MDB_CALL mdb_fk_get_strict_match(mdb_handle fk, int32_t *out_strict);
+MDB_API int32_t MDB_CALL mdb_fk_set_strict_match(mdb_handle fk, int32_t strict);
 
 /* ---------------------------------------------------------------------------
  * String lists (returned by the *_names and index_info functions).

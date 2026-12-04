@@ -1,7 +1,7 @@
-unit MemDB2TestForm;
+﻿unit MemDB2TestForm;
 {
 
-Copyright � 2026 Martin Harvey <martin_c_harvey@hotmail.com>
+Copyright © 2026 Martin Harvey <martin_c_harvey@hotmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the "Software"), to deal in
@@ -27,11 +27,11 @@ interface
 
 uses
   System.SysUtils, System.Types, System.UITypes, System.Rtti, System.Classes,
-  System.Variants, FMX.Types, FMX.Controls, FMX.Forms, FMX.Dialogs,
+  System.Variants, System.Generics.Collections, FMX.Types, FMX.Controls, FMX.Forms, FMX.Dialogs,
   FMX.StdCtrls, MemDB2, MemDB2Misc, FMX.Layouts, FMX.Memo, FMX.ListBox;
 
 type
-  TForm1 = class(TForm)
+  TMainForm = class(TForm)
     BasicTestBtn: TButton;
     Reset: TButton;
     IndexTest: TButton;
@@ -58,6 +58,7 @@ type
     TblModMulti: TButton;
     ConcurrencyBtn: TButton;
     DbgLabel: TLabel;
+    SqlTestBtn: TButton;
     procedure BasicTestBtnClick(Sender: TObject);
     procedure ResetClick(Sender: TObject);
     procedure IndexTestClick(Sender: TObject);
@@ -81,6 +82,7 @@ type
     procedure TblModMultiClick(Sender: TObject);
     procedure ConcurrencyBtnClick(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
+    procedure SqlTestBtnClick(Sender: TObject);
   private
     { Private declarations }
     FDB: TMemDB;
@@ -90,7 +92,16 @@ type
     RMode: TMDBAccessMode;
     WMode: TMDBAccessMode;
     Iso: TMDBIsolationLevel;
+    //Per-click test result reporting. Every test button's OnClick is routed
+    //through RunTestClick, which logs a final PASSED / FAILED line.
+    FFailCount: integer;
+    FSkipCount: integer;
+    FTestClicks: TDictionary<TObject, TNotifyEvent>;
     procedure LogTimeIncr(S: string);
+    procedure LogFail(S: string);
+    procedure LogSkip(S: string);
+    procedure WrapTestButtons;
+    procedure RunTestClick(Sender: TObject);
     procedure BigTblModFast;
     procedure BigTblModSlow;
     procedure FKTestBase(Sender: TObject);
@@ -109,7 +120,7 @@ var
   DB_LOCATION: string;
 
 var
-  Form1: TForm1;
+  MainForm: TMainForm;
   DBStartTime: TDateTime;
 
 implementation
@@ -117,7 +128,8 @@ implementation
 {$R *.fmx}
 
 uses
-  IOUtils, MemDB2API, Math, MemDB2Buffered, LockAbstractions;
+  IOUtils, MemDB2API, Math, MemDB2Buffered, LockAbstractions, SQLForm,
+  MemDB2TestMisc;
 
 const
   LIMIT = 1000;
@@ -145,21 +157,7 @@ begin
     result.D4[j] := Byte(i);
 end;
 
-function ElapsedToTimeStr(D: double): string;
-var
-  MSecsElapsed: integer;
-  SecsElapsed: integer;
-begin
-  SecsElapsed := Trunc(D * (24.0 * 3600.0));
-  D := D - (SecsElapsed / (24.0 * 3600.0));
-  MSecsElapsed := Trunc(D * (24.0 * 3600.0 * 1000.0));
-  if SecsElapsed < 1 then
-    result := '('+ IntToStr(MSecsElapsed) + ' msecs)'
-  else
-    result := '('+ InttoStr(SecsElapsed) + '.' + IntToStr(MSecsElapsed) + ' secs)';
-end;
-
-procedure TForm1.LeakTransClick(Sender: TObject);
+procedure TMainForm.LeakTransClick(Sender: TObject);
 
 const
   MAX_ZOMBIES = 9;
@@ -199,6 +197,8 @@ const
   end;
 
   procedure ReloadDB(Hard: boolean);
+  var
+    StartOpts: TMemDBStartOptions;
   begin
     if not Hard then
     begin
@@ -213,10 +213,12 @@ const
       FDB.StopDB(true);
       LogTimeIncr('Sessions/Txions/Zombie DB force closed the brutal way...');
     end;
-    FDB.InitDB(DB_LOCATION, jtV2);
-    LogTimeIncr('Zombie DB started...');
+    StartOpts := DefaultStartupOpts;
+    StartOpts.RootLocation := DB_LOCATION;
+    FDB.InitDB(StartOpts);
+    LogTimeIncr('DB started...');
     FSession := FDB.StartSession;
-    LogTimeIncr('Zombie Session running.');
+    LogTimeIncr('Session running.');
   end;
 
 var
@@ -229,7 +231,7 @@ var
 
 begin
   if (RMode <> amReadWriteShared) or (WMode <> amReadWriteShared) then
-    LogTimeIncr('Need both modes to be amReadWriteShared. Done nothing.')
+    LogSkip('Need both modes to be amReadWriteShared. Done nothing.')
   else
   begin
     RModeCombo.Enabled := false;
@@ -263,7 +265,7 @@ begin
   end;
 end;
 
-procedure TForm1.LogTimeIncr(S: string);
+procedure TMainForm.LogTimeIncr(S: string);
 var
   N: TDateTime;
   ElapsedD: double;
@@ -276,7 +278,70 @@ begin
   FTimeStamp := N;
 end;
 
-procedure TForm1.BasicTestBtnClick(Sender: TObject);
+//Log a test failure that is reported without raising an exception.
+procedure TMainForm.LogFail(S: string);
+begin
+  Inc(FFailCount);
+  LogTimeIncr(S);
+end;
+
+//Log a test (or whole button) that was not run, e.g. wrong mode or LIMIT.
+procedure TMainForm.LogSkip(S: string);
+begin
+  Inc(FSkipCount);
+  LogTimeIncr(S);
+end;
+
+procedure TMainForm.WrapTestButtons;
+var
+  i: integer;
+  Btn: TButton;
+begin
+  FTestClicks := TDictionary<TObject, TNotifyEvent>.Create;
+  for i := 0 to Pred(ComponentCount) do
+  begin
+    if Components[i] is TButton then
+    begin
+      Btn := TButton(Components[i]);
+      //The SQL form reports its own results.
+      if Assigned(Btn.OnClick) and (Btn <> SqlTestBtn) then
+      begin
+        FTestClicks.Add(Btn, Btn.OnClick);
+        Btn.OnClick := RunTestClick;
+      end;
+    end;
+  end;
+end;
+
+procedure TMainForm.RunTestClick(Sender: TObject);
+var
+  Handler: TNotifyEvent;
+  TestName: string;
+begin
+  if not FTestClicks.TryGetValue(Sender, Handler) then
+    exit;
+  TestName := (Sender as TButton).Text;
+  FFailCount := 0;
+  FSkipCount := 0;
+  try
+    Handler(Sender);
+  except
+    on E: Exception do
+    begin
+      LogTimeIncr('=== ' + TestName + ': FAILED (exception ' + E.ClassName + ': ' + E.Message + ')');
+      raise;
+    end;
+  end;
+  if FFailCount > 0 then
+    LogTimeIncr('=== ' + TestName + ': FAILED (' + IntToStr(FFailCount) + ' failure(s) logged above)')
+  else if FSkipCount > 0 then
+    LogTimeIncr('=== ' + TestName + ': INCOMPLETE, no failures, but '
+      + IntToStr(FSkipCount) + ' test(s) not run (see above)')
+  else
+    LogTimeIncr('=== ' + TestName + ': all tests passed');
+end;
+
+procedure TMainForm.BasicTestBtnClick(Sender: TObject);
 var
   Trans: TMemDBTransaction;
   DBAPI: TMemAPIDatabase;
@@ -290,6 +355,7 @@ var
   i,j,k: integer;
   LF, LN: TMemApiPosition;
 begin
+  ClearUninitRec(Data);
   ResetClick(Sender);
   Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
   try
@@ -482,7 +548,7 @@ begin
   end;
 end;
 
-procedure TForm1.BigTableClick(Sender: TObject);
+procedure TMainForm.BigTableClick(Sender: TObject);
 var
   TabI: integer;
   FieldIndexI: integer;
@@ -495,6 +561,7 @@ var
   Data: TMemDBFieldDataRec;
   Start, ElTotal: double;
 begin
+  ClearUninitRec(Data);
   ResetClick(Sender);
   Start := Now;
   Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
@@ -630,7 +697,7 @@ begin
   LogTimeIncr('Total time: ' + ElapsedToTimeStr(ElTotal));
 end;
 
-procedure TForm1.DropBigFKeys;
+procedure TMainForm.DropBigFKeys;
 var
   Trans: TMemDbTransaction;
   DBAPI: TMemAPIDatabase;
@@ -660,7 +727,7 @@ begin
   LogTimeIncr('Big table dropped FKs OK.');
 end;
 
-procedure TForm1.AddBigFKeys;
+procedure TMainForm.AddBigFKeys;
 var
   Trans: TMemDbTransaction;
   DBAPI: TMemAPIDatabase;
@@ -704,7 +771,7 @@ begin
   LogTimeIncr('Big table FKeys added OK.');
 end;
 
-procedure TForm1.BigTblModFast;
+procedure TMainForm.BigTblModFast;
 var
   Trans: TMemDbTransaction;
   DBAPI: TMemAPIDatabase;
@@ -715,6 +782,8 @@ var
   Data: TMemDBFieldDataRec;
   TMetAPI: TMemAPITableMetadata;
 begin
+  ClearUninitRec(Data);
+
   FTimeStamp := Now;
 
   DropBigFKeys;
@@ -817,7 +886,7 @@ begin
   AddBigFKeys;
 end;
 
-procedure TForm1.BigTblModSlow;
+procedure TMainForm.BigTblModSlow;
 var
   Trans: TMemDBTransaction;
   DBAPI: TMemAPIDatabase;
@@ -827,6 +896,7 @@ var
   FieldIndexI: integer;
   Data: TMemDBFieldDataRec;
 begin
+  ClearUninitRec(Data);
   FTimeStamp := Now;
   Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
   try
@@ -868,7 +938,7 @@ begin
   end;
 end;
 
-procedure TForm1.BigTblModClick(Sender: TObject);
+procedure TMainForm.BigTblModClick(Sender: TObject);
 var
   Start, N, ElFast, ElSlow: double;
 begin
@@ -887,7 +957,9 @@ begin
   LogTimeIncr('Total time (slow): ' + ElapsedToTimeStr(ElSlow));
 end;
 
-procedure TForm1.SynchronousCheckpoint;
+procedure TMainForm.SynchronousCheckpoint;
+var
+  StartOpts: TMemDBStartOptions;
 begin
   LogTimeIncr('Testing synchronous checkpoint...');
   Application.ProcessMessages;
@@ -905,7 +977,9 @@ begin
   LogTimeIncr('Session closed...');
   FDB.StopDB;
   LogTimeIncr('DB stopped...');
-  FDB.InitDB(DB_LOCATION, jtV2);
+  StartOpts := DefaultStartupOpts;
+  StartOpts.RootLocation := DB_LOCATION;
+  FDB.InitDB(StartOpts);
   LogTimeIncr('DB started...');
   FSession := FDB.StartSession;
   LogTimeIncr('Session running.');
@@ -944,6 +1018,7 @@ var
   DR: TMemDBFieldDataRec;
   NT: TDateTime;
 begin
+  ClearUninitRec(DR);
   j := 0;
   WLow := j;
   NT := Now;
@@ -1011,7 +1086,7 @@ begin
   end;
 end;
 
-procedure TForm1.AsynchronousCheckpoint;
+procedure TMainForm.AsynchronousCheckpoint;
 
   procedure SetupTable;
   var
@@ -1058,6 +1133,7 @@ var
   CheckpointThread: TCheckpointThread;
   ST: TDateTime;
   WLow, WHigh, RLow, RHigh: integer;
+  StartOpts: TMemDBStartOptions;
 
   procedure CheckSanity;
   var
@@ -1067,6 +1143,7 @@ var
     f, l, i: integer;
     DR: TMemDbFieldDataRec;
   begin
+    ClearUninitRec(DR);
     TR := FSession.StartTransaction(amReadShared, amLazyWrite, ilReadRepeatable);
     try
       DBAPI := Tr.GetAPI;
@@ -1173,7 +1250,9 @@ begin
   LogTimeIncr('Session closed...');
   FDB.StopDB;
   LogTimeIncr('DB stopped...');
-  FDB.InitDB(DB_LOCATION, jtV2);
+  StartOpts := DefaultStartupOpts;
+  StartOpts.RootLocation := DB_LOCATION;
+  FDB.InitDB(StartOpts);
   LogTimeIncr('DB started...');
   FSession := FDB.StartSession;
   LogTimeIncr('Session running.');
@@ -1182,7 +1261,7 @@ begin
   LogTimeIncr('Done!');
 end;
 
-procedure TForm1.CheckpointBtnClick(Sender: TObject);
+procedure TMainForm.CheckpointBtnClick(Sender: TObject);
 begin
   SynchronousCheckpoint;
   AsynchronousCheckpoint;
@@ -1207,6 +1286,7 @@ var
   DataRec: TMemDbFieldDataRec;
 
 begin
+  ClearUninitRec(DataRec);
   try
     if FFormatChange then
     begin
@@ -1268,7 +1348,7 @@ begin
   end;
 end;
 
-procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
+procedure TMainForm.ConcurrencyBtnClick(Sender: TObject);
 
   { Specifically test some concurrency edge cases.
     Some of these can be tested deterministically, some can't. }
@@ -1285,7 +1365,7 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
       try
         Meta := DBAPI.GetAPIObjectFromEntity('Test table', APITableMetadata) as TMemAPITableMetadata;
         try
-          Meta.CreateIndex('Index1', 'Int', [iaUnique, iaNotEmpty]);
+          Meta.CreateIndex('Index1', 'Int', [iaUnique, iaNotZero]);
         finally
           Meta.Free;
         end;
@@ -1312,11 +1392,12 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
     DataRec: TMemDbFieldDataRec;
     Pass, Pass2: boolean;
   begin
+    ClearUninitRec(DataRec);
     Pass := false;
     Pass2 := false;
     if Limit < 42 then
     begin
-      LogTimeIncr('Skipped test. Set LIMIT >= 41');
+      LogSkip('Skipped test. Set LIMIT >= 41');
       exit;
     end;
     //Reminder, table contains only odd numbered rows.
@@ -1380,7 +1461,7 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
         end;
         T2.CommitAndFree;
         T2 := nil;
-        LogTimeIncr('Error: Transaction completed when expected conflict.');
+        LogFail('Error: Transaction completed when expected conflict.');
       except
         on E: Exception do
         begin
@@ -1408,11 +1489,13 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
     DataRec: TMemDbFieldDataRec;
     Pass, Pass2: boolean;
   begin
+    ClearUninitRec(DataRec);
+
     Pass := false;
     Pass2 := false;
     if Limit < 42 then
     begin
-      LogTimeIncr('Skipped test. Set LIMIT >= 41');
+      LogSkip('Skipped test. Set LIMIT >= 41');
       exit;
     end;
     //Reminder, table contains only odd numbered rows.
@@ -1478,7 +1561,7 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
         end;
         T2.CommitAndFree;
         T2 := nil;
-        LogTimeIncr('Error: Transaction completed when expected conflict.');
+        LogFail('Error: Transaction completed when expected conflict.');
       except
         on E: Exception do
         begin
@@ -1506,10 +1589,12 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
     DataRec: TMemDbFieldDataRec;
     Pass: boolean;
   begin
+    ClearUninitRec(DataRec);
+
     Pass := false;
     if Limit < 42 then
     begin
-      LogTimeIncr('Skipped test. Set LIMIT >= 41');
+      LogSkip('Skipped test. Set LIMIT >= 41');
       exit;
     end;
     //Reminder, table contains only odd numbered rows.
@@ -1555,7 +1640,7 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
         end;
         T2.CommitAndFree;
         T2 := nil;
-        LogTimeIncr('Error: Transaction completed when expected conflict.');
+        LogFail('Error: Transaction completed when expected conflict.');
       except
         on E: Exception do
         begin
@@ -1583,10 +1668,12 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
     DataRec: TMemDbFieldDataRec;
     Pass: boolean;
   begin
+    ClearUninitRec(DataRec);
+
     Pass := false;
     if Limit < 42 then
     begin
-      LogTimeIncr('Skipped test. Set LIMIT >= 41');
+      LogSkip('Skipped test. Set LIMIT >= 41');
       exit;
     end;
     //Reminder, table contains only odd numbered rows.
@@ -1631,7 +1718,7 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
         end;
         T2.CommitAndFree;
         T2 := nil;
-        LogTimeIncr('Error: Transaction completed when expected conflict.');
+        LogFail('Error: Transaction completed when expected conflict.');
       except
         on E: Exception do
         begin
@@ -1659,10 +1746,12 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
     DataRec: TMemDbFieldDataRec;
     Pass: boolean;
   begin
+    ClearUninitRec(DataRec);
+
     Pass := false;
     if Limit < 42 then
     begin
-      LogTimeIncr('Skipped test. Set LIMIT >= 41');
+      LogSkip('Skipped test. Set LIMIT >= 41');
       exit;
     end;
     //Reminder, table contains only odd numbered rows.
@@ -1713,7 +1802,7 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
         end;
         T2.CommitAndFree;
         T2 := nil;
-        LogTimeIncr('Error: Transaction completed when expected conflict.');
+        LogFail('Error: Transaction completed when expected conflict.');
       except
         on E: Exception do
         begin
@@ -1741,10 +1830,12 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
     DataRec: TMemDbFieldDataRec;
     Pass: boolean;
   begin
+    ClearUninitRec(DataRec);
+
     Pass := false;
     if Limit < 42 then
     begin
-      LogTimeIncr('Skipped test. Set LIMIT >= 41');
+      LogSkip('Skipped test. Set LIMIT >= 41');
       exit;
     end;
     //Reminder, table contains only odd numbered rows.
@@ -1790,7 +1881,7 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
         end;
         T2.CommitAndFree;
         T2 := nil;
-        LogTimeIncr('Error: Transaction completed when expected conflict.');
+        LogFail('Error: Transaction completed when expected conflict.');
       except
         on E: Exception do
         begin
@@ -1823,6 +1914,8 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
     Mod1, Mod2: TConcurrentModThread;
 
   begin
+    ClearUninitRec(DataRec);
+
     ResetClick(Sender);
     T := FSession.StartTransaction(amWriteExclusive);
     try
@@ -1888,14 +1981,14 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
         with Mod1 do
         begin
           FFormatChange := true;
-          FSession := Form1.FSession;
+          FSession := MainForm.FSession;
           FEvent := SyncEvent;
         end;
         Mod2 := TConcurrentModThread.Create(true);
         with Mod2 do
         begin
           FFormatChange := false;
-          FSession := Form1.FSession;
+          FSession := MainForm.FSession;
           FEvent := SyncEvent;
         end;
         Mod2.Resume;
@@ -1908,7 +2001,7 @@ procedure TForm1.ConcurrencyBtnClick(Sender: TObject);
         end
         else
         begin
-          LogTimeIncr('FAIL: Unexpected exceptions :');
+          LogFail('FAIL: Unexpected exceptions :');
           LogTimeIncr(' Format change thread: ' + Mod1.FMsg);
           LogTimeIncr(' RowMod thread: ' + Mod2.FMsg);
         end;
@@ -1953,7 +2046,7 @@ type
     FSession: TMemDBSession;
     FIndex: integer;
     FByTable: boolean;
-    FParent: TForm1;
+    FParent: TMainForm;
     FExcept: boolean;
     FMsg: string;
     procedure Execute; override;
@@ -1979,6 +2072,7 @@ var
   FieldIndexI: integer;
   Data: TMemDBFieldDataRec;
 begin
+  ClearUninitRec(Data);
   Trans := FSession.StartTransaction(FParent.WMode, amLazyWrite, FParent.Iso);
   try
     DBAPI := Trans.GetAPI;
@@ -2033,6 +2127,7 @@ var
   FieldIndexI: integer;
   Data: TMemDBFieldDataRec;
 begin
+  ClearUninitRec(Data);
   Trans := FSession.StartTransaction(FParent.WMode, amLazyWrite, FParent.Iso);
   try
     DBAPI := Trans.GetAPI;
@@ -2069,7 +2164,7 @@ begin
   end;
 end;
 
-procedure TForm1.TblModMultiClick(Sender: TObject);
+procedure TMainForm.TblModMultiClick(Sender: TObject);
 
   procedure BigTblModGeneric(ByTable: boolean);
   var
@@ -2085,7 +2180,7 @@ procedure TForm1.TblModMultiClick(Sender: TObject);
         FIndex := TabI;
         FByTable := ByTable;
         FParent := self;
-        FSession := Form1.FSession;
+        FSession := MainForm.FSession;
         Resume;
       end;
     end;
@@ -2114,12 +2209,12 @@ var
 begin
   if (WMode <> amReadWriteShared) then
   begin
-    LogTimeIncr('Need write mode to be amReadWriteShared. Done nothing.');
+    LogSkip('Need write mode to be amReadWriteShared. Done nothing.');
     exit;
   end;
   if (Iso >= ilSnapshot) then
   begin
-    LogTimeIncr('Need iso to be < ilSnapshot (for row ordering). Done nothing.');
+    LogSkip('Need iso to be < ilSnapshot (for row ordering). Done nothing.');
     exit;
   end;
 
@@ -2140,7 +2235,7 @@ begin
   LogTimeIncr('Total time (threads interleaving rows): ' + ElapsedToTimeStr(ElSlow));
 end;
 
-procedure TForm1.TstBlobsClick(Sender: TObject);
+procedure TMainForm.TstBlobsClick(Sender: TObject);
 var
   Trans: TMemDBTransaction;
   DBAPI: TMemAPIDatabase;
@@ -2154,6 +2249,9 @@ var
   LclBlobSize: integer;
 
 begin
+  ClearUninitRec(SearchData);
+  ClearUninitRec(IData);
+  ClearUninitRec(Data);
   ResetClick(Sender);
   //Create a table with the right structure.
   Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
@@ -2208,7 +2306,7 @@ begin
           TableData.Post;
         end;
         try
-          FillChar(Data, sizeof(Data), 0);
+          ClearUninitRec(Data);
           OK := TableData.Locate(ptFirst, '');
           while OK do
           begin
@@ -2252,7 +2350,7 @@ begin
     try
       TableData := DBAPI.GetAPIObjectFromEntity('Test table', APITableData) as TMemAPITableData;
       try
-        FillChar(Data, sizeof(Data), 0);
+        ClearUninitRec(Data);
         OK := TableData.Locate(ptFirst, '');
         while OK do
         begin
@@ -2274,7 +2372,7 @@ begin
               TableData.WriteField('Blob', Data);
             finally
               FreeMem(Data.Data);
-              FillChar(Data, sizeof(Data), 0);
+              ClearUninitRec(Data);
             end;
           end;
 
@@ -2306,7 +2404,7 @@ begin
               end;
             finally
               FreeMem(Data.Data);
-              FillChar(Data, sizeof(Data), 0);
+              ClearUninitRec(Data);
             end;
           end;
           TableData.Post;
@@ -2340,7 +2438,7 @@ begin
           Data.FieldType := ftInteger;
           TableData.ReadField('Int', Data);
           i := Data.i32Val;
-          FillChar(Data, sizeof(Data), 0);
+          ClearUninitRec(Data);
           Data.FieldType := ftBlob;
           TableData.ReadField('Blob', Data);
           //Find out how big our buffer needs to be.
@@ -2367,7 +2465,7 @@ begin
               end;
             finally
               FreeMem(Data.Data);
-              FillChar(Data, sizeof(Data), 0);
+              ClearUninitRec(Data);
             end;
           end;
           OK := TableData.Locate(ptNext, '');
@@ -2436,11 +2534,11 @@ begin
     end;
   end
   else
-    LogtimeIncr('Blob test (4): WARNING. Skipped test, set LIMIT to a higher value (50+).');
+    LogSkip('Blob test (4): WARNING. Skipped test, set LIMIT to a higher value (50+).');
 end;
 
 
-procedure TForm1.FindEdgeTestClick(Sender: TObject);
+procedure TMainForm.FindEdgeTestClick(Sender: TObject);
 
 const
   DUP_FACTOR = 3;
@@ -2454,6 +2552,8 @@ var
   i, j: Integer;
   OK: boolean;
 begin
+  ClearUninitRec(SearchData);
+  ClearUninitRec(Data);
   ResetClick(Sender);
 
   //Create a table with the right structure.
@@ -2559,7 +2659,7 @@ begin
           end;
         end;
         if i <> DUP_FACTOR then
-          LogTimeIncr('Edge test failed (3)');
+          LogFail('Edge test failed (3)');
 
         //Use somewhat internal API's to do the same searching.
         i := 0;
@@ -2588,9 +2688,9 @@ begin
           end;
         end;
         if i <> DUP_FACTOR then
-          LogTimeIncr('Edge test failed (4)');
+          LogFail('Edge test failed (4)');
         if j <> DUP_FACTOR then
-          LogTimeIncr('Edge test failed (5)');
+          LogFail('Edge test failed (5)');
 
       finally
         TableData.Free;
@@ -2635,7 +2735,7 @@ begin
     on E:Exception do
     begin
       Trans.RollbackAndFree;
-      LogTimeIncr('Edge test failed (4)');
+      LogFail('Edge test failed (4)');
       raise;
     end;
   end;
@@ -2723,13 +2823,13 @@ begin
 end;
 
 
-procedure TForm1.FKTestClick(Sender: TObject);
+procedure TMainForm.FKTestClick(Sender: TObject);
 begin
   FKTestBase(Sender);
   FKTestSameTable(Sender);
 end;
 
-procedure TForm1.FKTestSameTable(Sender: TObject);
+procedure TMainForm.FKTestSameTable(Sender: TObject);
 
   procedure SetBaseTableStructure();
   var
@@ -2748,9 +2848,9 @@ procedure TForm1.FKTestSameTable(Sender: TObject);
             DBAPI.CreateTable('FKTestTableMaster');
             TableMeta := DBAPI.GetAPIObjectFromEntity('FKTestTableMaster', APITableMetadata) as TMemAPITableMetadata;
             TableMeta.CreateField('MasterKey', ftInteger);
-            TableMeta.CreateIndex('MasterKeyIdx', 'MasterKey', [iaUnique, iaNotEmpty]);
+            TableMeta.CreateIndex('MasterKeyIdx', 'MasterKey', [iaUnique, iaNotZero]);
             TableMeta.CreateField('KeyReferrer', ftInteger);
-            TableMeta.CreateIndex('KeyReferrerIdx', 'KeyReferrer', [iaNotEmpty]);
+            TableMeta.CreateIndex('KeyReferrerIdx', 'KeyReferrer', [iaNotZero]);
           end;
         finally
           TableMeta.Free;
@@ -2777,6 +2877,7 @@ procedure TForm1.FKTestSameTable(Sender: TObject);
     DBAPI: TMemAPIDatabase;
     TableData: TMemAPITableData;
   begin
+    ClearUninitRec(Data);
     //Delete all existing rows, but keep table intact and present.
     Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
     try
@@ -2859,6 +2960,7 @@ procedure TForm1.FKTestSameTable(Sender: TObject);
     FieldToChange: string;
     IndexToChange: string;
   begin
+    ClearUninitRec(Data);
     RowSel := Succ(Random(LIMIT)); //1 to Limit.
     for BreakReferred := Low(BreakReferred) to High(BreakReferred) do
     begin
@@ -2922,7 +3024,7 @@ begin
   BreakFKSameTable();
 end;
 
-procedure TForm1.FKTestBase(Sender: TObject);
+procedure TMainForm.FKTestBase(Sender: TObject);
 var
   Trans: TMemDBTRansaction;
   DBAPI: TMemAPIDatabase;
@@ -2980,6 +3082,7 @@ var
     i: integer;
     Data: TMemDbFieldDataRec;
   begin
+    ClearUninitRec(Data);
     //Delete all existing rows, but keep table intact and present.
     Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
     try
@@ -3040,7 +3143,7 @@ var
             TableMeta := DBAPI.GetAPIObjectFromEntity('FKTestTableMaster', APITableMetadata) as TMemAPITableMetadata;
             try
               TableMeta.CreateField('MasterKey', ftInteger);
-              TableMeta.CreateIndex('MasterKeyIdx', 'MasterKey', [iaUnique, iaNotEmpty]);
+              TableMeta.CreateIndex('MasterKeyIdx', 'MasterKey', [iaUnique, iaNotZero]);
             finally
               TableMeta.Free;
             end;
@@ -3051,7 +3154,7 @@ var
             TableMeta := DBAPI.GetAPIObjectFromEntity('FKTestTableSub', APITableMetadata) as TMemAPITableMetadata;
             try
               TableMeta.CreateField('ReferringField', ftInteger);
-              TableMeta.CreateIndex('ReferringFieldIdx', 'ReferringField', [iaNotEmpty]);
+              TableMeta.CreateIndex('ReferringFieldIdx', 'ReferringField', [iaNotZero]);
             finally
               TableMeta.Free;
             end;
@@ -3115,7 +3218,7 @@ var
         TableMeta := DBAPI.GetApiObjectFromEntity('FKTestTableMaster', APITableMetadata) as TMemAPITableMetadata;
         TableData := DBAPI.GetApiObjectFromEntity('FKTestTableMaster', APITableData) as TMemAPITableData;
         try
-          TableMeta.CreateIndex('MasterKey2Idx', 'MasterKey2', [iaUnique, iaNotEmpty]);
+          TableMeta.CreateIndex('MasterKey2Idx', 'MasterKey2', [iaUnique, iaNotZero]);
           TableData.Locate(ptFirst, '');
           while TableData.RowSelected do
           begin
@@ -3168,6 +3271,8 @@ var
   end;
 
 begin
+  ClearUninitRec(Data);
+  ClearUninitRec(Data2);
   ResetClick(Sender);
 
   CreateBasicFKTables;
@@ -3254,7 +3359,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('FK Test 1a, foreign key violation (same transaction) failed.');
+    LogFail('FK Test 1a, foreign key violation (same transaction) failed.');
   except
     on E: Exception do
     begin
@@ -3302,7 +3407,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('FK Test 1b, foreign key violation (same transaction) failed.');
+    LogFail('FK Test 1b, foreign key violation (same transaction) failed.');
   //Check fails.
   except
     on E: Exception do
@@ -3375,7 +3480,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('FK Test 2a, foreign key violation (separate transaction) failed.');
+    LogFail('FK Test 2a, foreign key violation (separate transaction) failed.');
   //Check fails.
   except
     on E: Exception do
@@ -3413,7 +3518,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('FK Test 2b, foreign key violation (separate transaction) failed.');
+    LogFail('FK Test 2b, foreign key violation (separate transaction) failed.');
   //Check fails.
   except
     on E: Exception do
@@ -3455,7 +3560,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('FK Test 2c, foreign key violation (separate transaction) failed.');
+    LogFail('FK Test 2c, foreign key violation (separate transaction) failed.');
   //Check fails.
   except
     on E: Exception do
@@ -3496,7 +3601,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('FK Test 2d, foreign key violation (separate transaction) failed.');
+    LogFail('FK Test 2d, foreign key violation (separate transaction) failed.');
   //Check fails.
   except
     on E: Exception do
@@ -3634,7 +3739,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('FK Test 3c, delete fields whilst FK reverify failed.');
+    LogFail('FK Test 3c, delete fields whilst FK reverify failed.');
   except
     on E: Exception do
     begin
@@ -3685,7 +3790,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('FK Test 3d, delete fields whilst FK reverify failed.');
+    LogFail('FK Test 3d, delete fields whilst FK reverify failed.');
   except
     on E: Exception do
     begin
@@ -3901,16 +4006,19 @@ begin
 end;
 
 
-procedure TForm1.FormCreate(Sender: TObject);
+procedure TMainForm.FormCreate(Sender: TObject);
 var
   Item: TListBoxItem;
   i: integer;
+  StartOpts: TMemDBStartOptions;
 begin
   DBStartTime := Now;
   FTimeStamp := DBStartTime;
   try
     FDB := TMemDB.Create;
-    FDB.InitDB(DB_LOCATION, jtV2);
+    StartOpts := DefaultStartupOpts;
+    StartOpts.RootLocation := DB_LOCATION;
+    FDB.InitDB(StartOpts);
     FSession := FDB.StartSession;
     LogTimeIncr('DB load time.');
   except
@@ -3976,15 +4084,18 @@ begin
 {$IFOPT C-}
   FreeAndNil(DbgLabel);
 {$ENDIF}
+  WrapTestButtons;
 end;
 
-procedure TForm1.FormDestroy(Sender: TObject);
+procedure TMainForm.FormDestroy(Sender: TObject);
 begin
   FDB.Free;
   FDB := nil;
+  FTestClicks.Free;
+  FTestClicks := nil;
 end;
 
-procedure TForm1.IndexTest2Click(Sender: TObject);
+procedure TMainForm.IndexTest2Click(Sender: TObject);
 var
   Pass: boolean;
   Trans: TMemDBTransaction;
@@ -4060,6 +4171,7 @@ var
   end;
 
 begin
+  ClearUninitRec(Data);
   FTimeStamp := Now;
   DelTable;
 
@@ -4097,7 +4209,7 @@ begin
       TableData := DBAPI.GetAPIObjectFromEntity('IndexTest', APITableData)  as TMemAPITableData;
       TableMeta := DBAPI.GetAPIObjectFromEntity('IndexTest', APITableMetadata)  as TMemAPITableMetadata;
       try
-        TableMeta.CreateIndex('Index1', 'Field1', [iaUnique, iaNotEmpty]);
+        TableMeta.CreateIndex('Index1', 'Field1', [iaUnique, iaNotZero]);
         for i := 1 to LIMIT do
         begin
           TableData.Append;
@@ -4162,7 +4274,7 @@ begin
       TableData := DBAPI.GetAPIObjectFromEntity('IndexTest', APITableData)  as TMemAPITableData;
       TableMeta := DBAPI.GetAPIObjectFromEntity('IndexTest', APITableMetadata)  as TMemAPITableMetadata;
       try
-        TableMeta.CreateIndex('Index1', 'Field1', [iaUnique, iaNotEmpty]);
+        TableMeta.CreateIndex('Index1', 'Field1', [iaUnique, iaNotZero]);
         for i := 0 to LIMIT do
         begin
           TableData.Append;
@@ -4180,7 +4292,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('Index test 1bi failed. (commited OK when shouldn''t)');
+    LogFail('Index test 1bi failed. (commited OK when shouldn''t)');
   except
     on E:Exception do
     begin
@@ -4234,7 +4346,7 @@ begin
       TableData := DBAPI.GetAPIObjectFromEntity('IndexTest', APITableData)  as TMemAPITableData;
       TableMeta := DBAPI.GetAPIObjectFromEntity('IndexTest', APITableMetadata)  as TMemAPITableMetadata;
       try
-        TableMeta.CreateIndex('Index1', 'Field1', [iaUnique, iaNotEmpty]);
+        TableMeta.CreateIndex('Index1', 'Field1', [iaUnique, iaNotZero]);
         for i := 1 to LIMIT do
         begin
           TableData.Append;
@@ -4257,7 +4369,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('Index test 1ci failed. (commited OK when shouldn''t)');
+    LogFail('Index test 1ci failed. (commited OK when shouldn''t)');
   except
     on E:Exception do
     begin
@@ -4286,7 +4398,7 @@ begin
     try
       TableMeta := DBAPI.GetAPIObjectFromEntity('IndexTest', APITableMetadata)  as TMemAPITableMetadata;
       try
-        TableMeta.CreateIndex('Index1', 'Field1', [iaUnique, iaNotEmpty]);
+        TableMeta.CreateIndex('Index1', 'Field1', [iaUnique, iaNotZero]);
       finally
         TableMeta.Free;
       end;
@@ -4365,7 +4477,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('Index test 2bi failed. (commited OK when shouldn''t)');
+    LogFail('Index test 2bi failed. (commited OK when shouldn''t)');
   except
     on E:Exception do
     begin
@@ -4414,7 +4526,7 @@ begin
     end;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('Index test 2ci failed. (commited OK when shouldn''t)');
+    LogFail('Index test 2ci failed. (commited OK when shouldn''t)');
   except
     on E:Exception do
     begin
@@ -4432,7 +4544,7 @@ begin
   end;
 end;
 
-procedure TForm1.BasicTraversal(Sender: TObject);
+procedure TMainForm.BasicTraversal(Sender: TObject);
 var
   Trans: TMemDBTransaction;
   DBAPI: TMemAPIDatabase;
@@ -4444,6 +4556,7 @@ var
   FindRet: boolean;
 
 begin
+  ClearUninitRec(DataRec);
   ResetClick(Sender);
 
   Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
@@ -4479,7 +4592,7 @@ begin
     try
       TableData := DBAPI.GetAPIObjectFromEntity('TraversalTest', APITableData) as TMemAPITableData;
       try
-        FillChar(DataRec, sizeof(DataRec), 0);
+        ClearUninitRec(DataRec);
         DataRec.FieldType := ftInteger;
         for i := 0 to LIMIT do
         begin
@@ -4661,7 +4774,7 @@ begin
 end;
 
 //Basic test of indexing.
-procedure TForm1.IndexTestClick(Sender: TObject);
+procedure TMainForm.IndexTestClick(Sender: TObject);
 var
   Trans: TMemDBTransaction;
   DBAPI: TMemAPIDatabase;
@@ -4669,6 +4782,7 @@ var
   TableData: TMemAPITableData;
   Data: TMemDbFieldDataRec;
 begin
+  ClearUninitRec(Data);
   BasicTestBtnClick(Sender);
   Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
   try
@@ -4677,7 +4791,7 @@ begin
       TableMeta := DBAPI.GetAPIObjectFromEntity('Test table', APITableMetadata) as TMemAPITableMetadata;
       TableData := DBAPI.GetAPIObjectFromEntity('Test table', APITableData) as TMemAPITableData;
       try
-        TableMeta.CreateIndex('Index1', 'Int', [iaUnique, iaNotEmpty]);
+        TableMeta.CreateIndex('Index1', 'Int', [iaUnique, iaNotZero]);
         TableData.Locate(ptFirst, '');
         TableData.Delete;
         TableData.Append;
@@ -4740,10 +4854,10 @@ begin
     try
       TableMeta := DBAPI.GetAPIObjectFromEntity('Test table', APITableMetadata) as TMemAPITableMetadata;
       try
-        TableMeta.CreateIndex('Index2', 'U64', [iaUnique, iaNotEmpty]);
-        TableMeta.CreateIndex('Index3', 'String', [iaUnique, iaNotEmpty]);
-        TableMeta.CreateIndex('Index4', 'Double', [iaUnique, iaNotEmpty]);
-        TableMeta.CreateIndex('Index5', 'Guid', [iaUnique, iaNotEmpty]);
+        TableMeta.CreateIndex('Index2', 'U64', [iaUnique, iaNotZero]);
+        TableMeta.CreateIndex('Index3', 'String', [iaUnique, iaNotZero]);
+        TableMeta.CreateIndex('Index4', 'Double', [iaUnique, iaNotZero]);
+        TableMeta.CreateIndex('Index5', 'Guid', [iaUnique, iaNotZero]);
         TableMeta.CreateIndex('Index2Fourth', 'U64', []);
         TableMeta.CreateIndex('Index2Fifth', 'U64', []);
       finally
@@ -4826,7 +4940,7 @@ begin
   BasicTraversal(Sender);
 end;
 
-procedure TForm1.MFFKeyTestClick(Sender: TObject);
+procedure TMainForm.MFFKeyTestClick(Sender: TObject);
 var
   Trans:TMemDBTransaction;
   Pass: boolean;
@@ -4839,6 +4953,7 @@ var
     DBAPI: TMemAPIDatabase;
 
   begin
+    ClearUninitRec(Data);
     DBAPI := Trans.GetAPI;
     try
       TableData1 := DBAPI.GetApiObjectFromEntity('FKTestTableMaster', APITableData) as TMemAPITableData;
@@ -4898,14 +5013,14 @@ var
             SetLength(FNames,2);
             FNames[0] := 'MasterKey1';
             FNames[1] := 'MasterKey2';
-            TableMeta.CreateMultiFieldIndex('MasterKeyIdx2', FNames, [iaNotEmpty]);
+            TableMeta.CreateMultiFieldIndex('MasterKeyIdx2', FNames, [iaNotZero]);
             FNames[1] := 'MasterKey3';
-            TableMeta.CreateMultiFieldIndex('MasterKeyIdx3', FNames, [iaNotEmpty]);
+            TableMeta.CreateMultiFieldIndex('MasterKeyIdx3', FNames, [iaNotZero]);
             SetLength(FNames,3);
             FNames[0] := 'MasterKey1';
             FNames[1] := 'MasterKey2';
             FNames[2] := 'MasterKey3';
-            TableMeta.CreateMultiFieldIndex('MasterKeyIdx1', FNames, [iaUnique, iaNotEmpty]);
+            TableMeta.CreateMultiFieldIndex('MasterKeyIdx1', FNames, [iaUnique, iaNotZero]);
           finally
             TableMeta.Free;
           end;
@@ -4922,15 +5037,15 @@ var
             SetLength(FNames, 2);
             FNames[0] := 'ReferringField1';
             FNames[1] := 'ReferringField2';
-            TableMeta.CreateMultiFieldIndex('ReferringIdx2', FNames, [iaNotEmpty]);
+            TableMeta.CreateMultiFieldIndex('ReferringIdx2', FNames, [iaNotZero]);
             FNames[0] := 'ReferringField3';
-            TableMeta.CreateMultiFieldIndex('ReferringIdx3', FNames, [iaNotEmpty]);
+            TableMeta.CreateMultiFieldIndex('ReferringIdx3', FNames, [iaNotZero]);
             TableMeta.CreateIndex('ExtraIndex', 'ReferringField1', []);
             SetLength(FNames,3);
             FNames[0] := 'ReferringField1';
             FNames[1] := 'ReferringField2';
             FNames[2] := 'ReferringField3';
-            TableMeta.CreateMultiFieldIndex('ReferringIdx1', FNames, [iaNotEmpty]);
+            TableMeta.CreateMultiFieldIndex('ReferringIdx1', FNames, [iaNotZero]);
           finally
             TableMeta.Free;
           end;
@@ -4980,6 +5095,7 @@ var
     DBAPI: TMemAPIDatabase;
 
   begin
+    ClearUninitRec(Data);
     DBAPI := Trans.GetAPI;
     try
       TableData := DBAPI.GetApiObjectFromEntity('FKTestTableMaster', APITableData) as TMemAPITableData;
@@ -5011,6 +5127,7 @@ var
     DBAPI: TMemAPIDatabase;
 
   begin
+    ClearUninitRec(Data);
     DBAPI := Trans.GetAPI;
     try
       TableData := DBAPI.GetAPIObjectFromEntity('FKTestTableSub', APITableData) as TMemAPITableData;
@@ -5053,6 +5170,7 @@ var
       TableData := DBAPI.GetAPIObjectFromEntity('FKTestTableMaster', APITableData) as TMemAPITableData;
       try
         SetLength(DataRecs, 3);
+        //TODO - Does the SetLength memset everything to zero?
         DataRecs[0].FieldType := ftInteger;
         DataRecs[1].FieldType := ftUnicodeString;
         DataRecs[2].FieldType := ftGuid;
@@ -5194,7 +5312,7 @@ begin
     AddMasterDup;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('5. Add duplicate item to master table foreign key Failed.');
+    LogFail('5. Add duplicate item to master table foreign key Failed.');
   except
     on E: Exception do
     begin
@@ -5233,7 +5351,7 @@ begin
     RemoveMasterDup;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('7. Remove item in master required by FK failed.');
+    LogFail('7. Remove item in master required by FK failed.');
   except
     on E: Exception do
     begin
@@ -5287,7 +5405,7 @@ begin
     AddSubUtterlyUnique;
     Pass := true;
     Trans.CommitAndFree;
-    LogTimeIncr('10. Add new item in referring, master key not present Failed.');
+    LogFail('10. Add new item in referring, master key not present Failed.');
   except
     on E: Exception do
     begin
@@ -5305,7 +5423,7 @@ begin
   end;
 end;
 
-procedure TForm1.MFIndexTestClick(Sender: TObject);
+procedure TMainForm.MFIndexTestClick(Sender: TObject);
 var
   Trans:TMemDBTransaction;
   DBAPI: TMemAPIDatabase;
@@ -5318,6 +5436,7 @@ var
   Ret, Pass: boolean;
 
 begin
+  ClearUninitRec(Data);
   ResetClick(Sender);
   Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
   try
@@ -5330,11 +5449,11 @@ begin
         TblMeta.CreateField('IntLo', ftInteger);
         TblMeta.CreateField('IntHi', ftInteger);
         TblMeta.CreateField('String', ftUnicodeString);
-        TblMeta.CreateIndex('I64', 'U64', [iaUnique, iaNotEmpty]);
+        TblMeta.CreateIndex('I64', 'U64', [iaUnique, iaNotZero]);
         SetLength(IndexedFields, 2);
         IndexedFields[0] := 'IntHi';
         IndexedFields[1] := 'IntLo';
-        TblMeta.CreateMultiFieldIndex('IntComp', IndexedFields, [iaUnique, iaNotEmpty]);
+        TblMeta.CreateMultiFieldIndex('IntComp', IndexedFields, [iaUnique, iaNotZero]);
       finally
         TblMeta.Free;
       end;
@@ -5356,7 +5475,7 @@ begin
     try
       TblData := DBAPI.GetAPIObjectFromEntity('Test table', APITableData) as TMemAPITableData;
       try
-        FillChar(Data, sizeof(Data), 0);
+        ClearUninitRec(Data);
         for i := 1 to LIMIT do
         begin
           TblData.Append;
@@ -5444,7 +5563,7 @@ begin
     end
     else
     begin
-      LogTimeIncr('MF Indexes, traversal Failed.')
+      LogFail('MF Indexes, traversal Failed.')
     end;
   except
     on E: Exception do
@@ -5491,7 +5610,7 @@ begin
     end
     else
     begin
-      LogTimeIncr('MF Indexes, find Failed.')
+      LogFail('MF Indexes, find Failed.')
     end;
   except
     on E:Exception do
@@ -5537,7 +5656,7 @@ begin
         end;
         Pass := true;
         Trans.CommitAndFree;
-        LogTimeIncr('MF Index constraints failed.');
+        LogFail('MF Index constraints failed.');
       except
         on E:Exception do
         begin
@@ -5555,7 +5674,7 @@ begin
       end;
     end
     else
-      LogTimeIncr('MF indexes: WARNING. Skipped test, set LIMIT to a higher value (78+).');
+      LogSkip('MF indexes: WARNING. Skipped test, set LIMIT to a higher value (78+).');
   end;
 end;
 
@@ -5579,6 +5698,7 @@ var
   TblData:TMemAPITableData;
   DataRec: TMemDbFieldDataRec;
 begin
+  ClearUninitRec(DataRec);
   WaitHandle.WaitFor(INFINITE);
   if self.EntireTablePerTrans then
   begin
@@ -5632,7 +5752,7 @@ end;
 //Basic check to ensure that can start multi read transactions
 //in parallel, that cursors don't interfere, that references
 //get cleared down correctly etc.
-procedure TForm1.MultiRRTrans(Sender: TObject);
+procedure TMainForm.MultiRRTrans(Sender: TObject);
 
   procedure BlastRR(EntireTable: boolean);
   var
@@ -5649,7 +5769,7 @@ procedure TForm1.MultiRRTrans(Sender: TObject);
         Threads[i].RMode := self.RMode;
         Threads[i].Iso := self.Iso;
         Threads[i].EntireTablePerTrans := EntireTable;
-        Threads[i].FSession := Form1.FSession;
+        Threads[i].FSession := MainForm.FSession;
         Threads[i].Resume;
       end;
       Evt.SetEvent;
@@ -5677,6 +5797,7 @@ procedure TForm1.MultiRRTrans(Sender: TObject);
     i: integer;
     DataRec: TMemDbFieldDataRec;
   begin
+    ClearUninitRec(DataRec);
     ResetClick(Sender);
     T := FSession.StartTransaction(WMode, amLazyWrite, Iso);
     try
@@ -5755,12 +5876,12 @@ begin
   BlastRR(false);
 end;
 
-procedure TForm1.MultiTransClick(Sender: TObject);
+procedure TMainForm.MultiTransClick(Sender: TObject);
 begin
   MultiRRTrans(Sender);
 end;
 
-procedure TForm1.OOMemoryClick(Sender: TObject);
+procedure TMainForm.OOMemoryClick(Sender: TObject);
 const
   OO_BATCH = 8192;
 var
@@ -5809,6 +5930,7 @@ var
     Iter, i: integer;
     DataRec: TMemDbFieldDataRec;
   begin
+    ClearUninitRec(DataRec);
     Iter := 0;
     while true do
     begin
@@ -5966,7 +6088,7 @@ var
 begin
   if sizeof(Pointer) > 4 then
   begin
-    LogTimeIncr('Don''t run this on > 32 bit process (machine will grind to a halt).');
+    LogSkip('Don''t run this on > 32 bit process (machine will grind to a halt).');
     exit;
   end;
   LogtimeIncr('Exhaust memory test. (this may take a moment).');
@@ -5988,7 +6110,7 @@ begin
   LogtimeIncr('Exhaust memory test OK!');
 end;
 
-procedure TForm1.ResetClick(Sender: TObject);
+procedure TMainForm.ResetClick(Sender: TObject);
 var
   Trans: TMemDBTransaction;
   DBAPI: TMemAPIDatabase;
@@ -6043,7 +6165,7 @@ begin
   end;
 end;
 
-procedure TForm1.RModeComboChange(Sender: TObject);
+procedure TMainForm.RModeComboChange(Sender: TObject);
 var
   Item: TListBoxItem;
 begin
@@ -6051,7 +6173,7 @@ begin
   RMode := TMDBAccessMode(Item.Tag);
 end;
 
-procedure TForm1.WModeComboChange(Sender: TObject);
+procedure TMainForm.WModeComboChange(Sender: TObject);
 var
   Item: TListBoxItem;
 begin
@@ -6059,7 +6181,7 @@ begin
   WMode := TMDBAccessMode(Item.Tag);
 end;
 
-procedure TForm1.IsoComboChange(Sender: TObject);
+procedure TMainForm.IsoComboChange(Sender: TObject);
 var
   Item: TListBoxItem;
 begin
@@ -6067,7 +6189,7 @@ begin
   Iso := TMDBIsolationLevel(Item.Tag);
 end;
 
-procedure TForm1.SmallTransClick(Sender: TObject);
+procedure TMainForm.SmallTransClick(Sender: TObject);
 var
   idx: integer;
   Trans: TMemDBTransaction;
@@ -6095,6 +6217,24 @@ begin
       raise;
     end;
   end;
+end;
+
+procedure TMainForm.SqlTestBtnClick(Sender: TObject);
+var
+  StartOpts: TMemDBStartOptions;
+begin
+  FreeAndNil(FSession);
+  FDB.StopDB;
+  LogTimeIncr('DB stopped, SQL form will open it later.');
+
+  SQLForm.SQLFrm.ShowModal;
+
+  StartOpts := DefaultStartupOpts;
+  StartOpts.RootLocation := DB_LOCATION;
+  FDB.InitDB(StartOpts);
+  LogTimeIncr('DB re-started...');
+  FSession := FDB.StartSession;
+  LogTimeIncr('Session running.');
 end;
 
 initialization
