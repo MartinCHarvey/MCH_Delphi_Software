@@ -113,6 +113,7 @@ type
   protected
     //Could make this public if needed later by MemDB2 API.
   public
+    //Public but internal use only.
     procedure CleanJournalledTransaction;
     //Public but internal use only.
     procedure HandleNewEntityUnderDBLocks(Entity: TMemDBEntity);
@@ -120,11 +121,16 @@ type
     procedure CommitAndFree;
     procedure RollbackAndFree(LowMemory: boolean = false);
 
+    //Public but internal use only.
     procedure RegisterCreatedApi(Api: TMemDBApi);
+    //Public but internal use only.
     procedure DeregisterCreatedApi(Api: TMemDBApi);
+    //Public but internal use only.
     procedure CheckNoDanglingTransactionRefs(CanRaise: boolean);
 
+    //Public but internal use only.
     constructor Create;
+    //Public but internal use only.
     destructor Destroy; override;
 
     function GetAPI: TMemAPIDatabase;
@@ -155,8 +161,11 @@ type
     function StartTransaction(Mode: TMDBAccessMode;
                               Sync: TMDBSyncMode = amLazyWrite;
                               Iso: TMDBIsolationLevel = ilReadRepeatable): TMemDBTransaction;
+    //Public but internal use only.
     constructor Create;
+    //Public but internal use only.
     destructor Destroy; override;
+
     property ParentDB: TMemDB read FDB;
     //No locking for this, does not need to be critically in step.
     property TempStorageMode:TTempStorageMode
@@ -181,6 +190,7 @@ type
   TMemDB = class
 {$ENDIF}
   private
+    FStartupOpts: TMemDBStartOptions;
     // Synchronise DB state, sessions, transactions.
     FSessionLock: TCriticalSection;
     // Synchronize access to database state.
@@ -225,13 +235,12 @@ type
     procedure CommitAPIJournalTxion(T: TReffed);
     function GetLastError: string;
   public
+    //Public but internal use only.
+    procedure CustomiseAPIObject(APIObject: TMemDBAPI);
 
     constructor Create;
     destructor Destroy; override;
-    function InitDB(RootLocation: string;
-                    JournalType: TMemDBJournalType = jtV2;
-                    Async: boolean = false;
-                    AutoInitialCheckpoint: boolean = true): boolean;
+    function InitDB(StartupOpts: TMemDBStartOptions): boolean;
     procedure StopDB(Force: boolean = false);
 
     //WARNING: Asynchronous checkpoint may change the row order
@@ -423,6 +432,8 @@ begin
   Assert(not FCommitedOrRolledBack);
   Assert(FCommitRollbackInProgress = tiptNone);
   result := FDB.FDatabase.Interfaced.GetAPIObject(self, APIDatabase) as TMemAPIDatabase;
+  if Assigned(result) then
+    FDB.CustomiseAPIObject(result);
 end;
 
 procedure TMemDBTransaction.CommitAndFree;
@@ -554,6 +565,13 @@ begin
 end;
 
 { TMemDB }
+
+procedure TMemDB.CustomiseAPIObject(APIObject: TMemDBAPI);
+begin
+  APIObject.SetCompatOptions(FStartupOpts.Compat);
+  //For future: Any more general customisation of API objects
+  //for compatibility or extra callback intfs.
+end;
 
 function TMemDB.CheckClientsDone: boolean;
 begin
@@ -714,12 +732,15 @@ procedure TMemDB.RemoveTransaction(Transaction: TMemDBTransaction; Commit: boole
 var
   WaitJournalDone: boolean;
   AsyncError: boolean;
+  Compat: TMemDBCompatOptions;
 
   label txion_remove;
 
 begin
   WaitJournalDone := false;
   AsyncError := false; //Placate compiler.
+  Compat := FStartupOpts.Compat;
+
   FSessionLock.Acquire;
   try
     if Transaction.FCommitedOrRolledBack then
@@ -782,7 +803,7 @@ begin
 
         //Commit cycle also puts DB into error state if one critical
         //commit path fails.
-        Transaction.FCRInterface.UserCommitCycle;
+        Transaction.FCRInterface.UserCommitCycle(Compat);
         WaitJournaldone := Assigned(Transaction.FLushFinishedEvent);
       end
       else
@@ -898,7 +919,9 @@ begin
 
     result.FCRInterface := FDatabase.Interfaced.GetAPIObject(result, APIInternalCommitRollback)
       as TMemAPIDatabaseInternal;
+    Assert(Assigned(result));
     result.FCRInterface.SetCallbackInterface(self.FCommitApiCallbacks);
+    CustomiseAPIObject(result.FCRInterface);
 
     result.FCRInterface.TransactionStartCycle;
 
@@ -1021,6 +1044,7 @@ begin
     end;
     result := TMemDBSession.Create;
     result.FDB := self;
+    result.TempStorageMode := FStartupOpts.DefaultStorageMode;
     FSessionList.Add(result);
     //View out of memory exceptions here as v. unlikely.
   finally
@@ -1074,21 +1098,19 @@ begin
   inherited;
 end;
 
-function TMemDB.InitDB(RootLocation: string;
-                       JournalType: TMemDBJournalType;
-                       Async: boolean;
-                       AutoInitialCheckpoint: boolean): boolean;
+function TMemDB.InitDB(StartupOpts: TMemDBStartOptions): boolean;
 
   procedure StartupActions;
   begin
-    AppendTrailingDirSlash(RootLocation);
+    FStartupOpts := StartupOpts;
+    AppendTrailingDirSlash(FStartupOpts.RootLocation);
     FInitWait.ResetEvent;
     FClientWait.ResetEvent;
     FPersistWait.ResetEvent;
     FSeenLowMem := false;
-    FJournal.BaseDirectory := RootLocation;
-    FJournal.JournalType := JournalType;
-    FJournal.Initialise(AutoInitialCheckpoint);
+    FJournal.BaseDirectory := FStartupOpts.RootLocation;
+    FJournal.JournalType := FStartupOpts.JournalType;
+    FJournal.Initialise(FStartupOpts.AutoInitialCheckpoint);
     FPhase := mdbInit;
     FLastError := '';
   end;
@@ -1100,7 +1122,7 @@ var
 begin
   FSessionLock.Acquire;
   try
-    if ASync then
+    if FStartupOpts.AsyncLoad then
     begin
       result := false;
       case FPhase of
@@ -1171,10 +1193,10 @@ begin
     begin
       if Length (FJournal.BaseDirectory) > 0 then
       begin
-        CompareLoc := RootLocation;
+        CompareLoc := StartupOpts.RootLocation;
         AppendTrailingDirSlash(CompareLoc);
         if (CompareLoc <> FJournal.BaseDirectory) or
-          (JournalType <> FJournal.JournalType) then
+          (StartupOpts.JournalType <> FJournal.JournalType) then
           raise EMemDBException.Create(S_REINIT_DIFF_LOCATION);
       end;
     end;
@@ -1467,16 +1489,23 @@ procedure TMemDB.HandleJournalInitReplayTransaction(Sender: TObject; Changesets:
 var
   API: TMemAPIDatabaseInternal;
   CStream: TStream;
+
+  ReplayDets: TMemDBJournalReplayDetails;
 begin
+  ReplayDets.Compat := FStartupOpts.Compat;
+  ReplayDets.Initial := Initial;
+
   API := FDatabase.Interfaced.GetAPIObject(nil, APIInternalCommitRollback)
     as TMemAPIDatabaseInternal;
+  Assert(Assigned(API));
+  CustomiseAPIObject(API);
   try
     Assert(Assigned(Changesets));
     Assert(Changesets is TStream);
     CStream := Changesets as TStream;
     while CStream.Position < CStream.Size do
     begin
-      API.JournalReplayCycle(CStream, Initial);
+      API.JournalReplayCycle(CStream, ReplayDets);
       Initial := false;
     end;
   finally
@@ -1507,6 +1536,7 @@ var
   EntSnapshot, EntRegistered: TReffedList;
   ChkGuid: TGUID;
   ReservedFile: boolean;
+  Compat: TMemDBCompatOptions;
 
 begin
   Ctxt := nil;
@@ -1515,6 +1545,8 @@ begin
   ChangesetStream := nil;
   ReservedFile := false;
   CreateGuid(ChkGuid);
+
+  Compat := FStartupOpts.Compat;
 
   FSessionLock.Acquire;
   try
@@ -1572,7 +1604,7 @@ begin
                 FDatabase.CommitLock.Release;
               end;
               try
-                FDatabase.ToScratch(PseudoTid, ChangesetStream, Ctxt);
+                FDatabase.ToScratch(PseudoTid, ChangesetStream, Compat, Ctxt);
                 if Asynchronous then
                 begin
                   FJournal.Checkpoint(jctCommit, ChkGuid, ChangesetStream);

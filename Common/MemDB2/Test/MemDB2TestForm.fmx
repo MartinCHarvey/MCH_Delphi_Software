@@ -1,4 +1,4 @@
-object Form1: TForm1
+object MainForm: TMainForm
   Left = 0
   Top = 0
   Caption = 'Form1'
@@ -43,8 +43,8 @@ object Form1: TForm1
   end
   object ResMemo: TMemo
     Align = alBottom
-    Height = 281.000000000000000000
-    Position.Y = 199.000000000000000000
+    Height = 320.000000000000000000
+    Position.Y = 160.000000000000000000
     TabOrder = 3
     Width = 584.000000000000000000
   end
@@ -159,50 +159,50 @@ object Form1: TForm1
   object RModeCombo: TComboBox
     DisableFocusEffect = False
     Height = 22.000000000000000000
-    Position.X = 48.000000000000000000
-    Position.Y = 160.000000000000000000
+    Position.X = 40.000000000000000000
+    Position.Y = 104.000000000000000000
     TabOrder = 16
-    Width = 132.000000000000000000
+    Width = 121.000000000000000000
     OnChange = RModeComboChange
   end
   object WModeCombo: TComboBox
     DisableFocusEffect = False
     Height = 22.000000000000000000
-    Position.X = 216.000000000000000000
-    Position.Y = 160.000000000000000000
+    Position.X = 200.000000000000000000
+    Position.Y = 104.000000000000000000
     TabOrder = 17
-    Width = 132.000000000000000000
+    Width = 121.000000000000000000
     OnChange = WModeComboChange
   end
   object IsoCombo: TComboBox
     DisableFocusEffect = False
     Height = 22.000000000000000000
-    Position.X = 384.000000000000000000
-    Position.Y = 160.000000000000000000
+    Position.X = 352.000000000000000000
+    Position.Y = 104.000000000000000000
     TabOrder = 18
-    Width = 124.000000000000000000
+    Width = 113.000000000000000000
     OnChange = IsoComboChange
   end
   object Label1: TLabel
     Height = 17.000000000000000000
-    Position.X = 16.000000000000000000
-    Position.Y = 160.000000000000000000
+    Position.X = 8.000000000000000000
+    Position.Y = 104.000000000000000000
     Text = 'Read:'
     Width = 65.000000000000000000
   end
   object Label2: TLabel
     Height = 17.000000000000000000
-    Position.X = 184.000000000000000000
-    Position.Y = 160.000000000000000000
+    Position.X = 168.000000000000000000
+    Position.Y = 104.000000000000000000
     Text = 'Write:'
     Width = 65.000000000000000000
   end
   object Label3: TLabel
     Height = 17.000000000000000000
-    Position.X = 360.000000000000000000
-    Position.Y = 160.000000000000000000
+    Position.X = 328.000000000000000000
+    Position.Y = 104.000000000000000000
     Text = 'Iso:'
-    Width = 49.000000000000000000
+    Width = 57.000000000000000000
   end
   object OOMemory: TButton
     Height = 22.000000000000000000
@@ -234,8 +234,17 @@ object Form1: TForm1
   object DbgLabel: TLabel
     Height = 17.000000000000000000
     Position.X = 8.000000000000000000
-    Position.Y = 104.000000000000000000
+    Position.Y = 136.000000000000000000
     Text = 'NOTE: Debug build (assertions). Run release for speed tests.'
     Width = 321.000000000000000000
+  end
+  object SqlTestBtn: TButton
+    Height = 22.000000000000000000
+    Position.X = 488.000000000000000000
+    Position.Y = 104.000000000000000000
+    TabOrder = 26
+    Text = 'SQL Tests'
+    Width = 80.000000000000000000
+    OnClick = SqlTestBtnClick
   end
 end
