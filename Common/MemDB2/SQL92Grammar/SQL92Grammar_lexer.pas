@@ -1419,6 +1419,7 @@ end(*yylex*);
         _ADA: result := '_ADA';
         _C: result := '_C';
         _COBOL: result := '_COBOL';
+        _EXCLUSIVE: result := '_EXCLUSIVE';
         _COMMITTED: result := '_COMMITTED';
         _FORTRAN: result := '_FORTRAN';
         _MUMPS: result := '_MUMPS';
@@ -1427,7 +1428,10 @@ end(*yylex*);
         _REPEATABLE: result := '_REPEATABLE';
         _SERIALIZABLE: result := '_SERIALIZABLE';
         _SNAPSHOT: result := '_SNAPSHOT';
+        _START: result := '_START';
         _UNCOMMITTED: result := '_UNCOMMITTED';
+
+        LEX_ERROR: result := 'LEX_ERROR';
 
       else
       end;
@@ -1530,6 +1534,7 @@ end(*yylex*);
         else if TokenUpper = ('ESCAPE') then result := Ord(_ESCAPE)
         else if TokenUpper = ('EXCEPT') then result := Ord(_EXCEPT)
         else if TokenUpper = ('EXCEPTION') then result := Ord(_EXCEPTION)
+        else if TokenUpper = ('EXCLUSIVE') then result := Ord(_EXCLUSIVE)
         else if TokenUpper = ('EXEC') then result := Ord(_EXEC)
         else if TokenUpper = ('EXECUTE') then result := Ord(_EXECUTE)
         else if TokenUpper = ('EXISTS') then result := Ord(_EXISTS)
@@ -1661,6 +1666,7 @@ end(*yylex*);
         else if TokenUpper = ('SQLCODE') then result := Ord(_SQLCODE)
         else if TokenUpper = ('SQLERROR') then result := Ord(_SQLERROR)
         else if TokenUpper = ('SQLSTATE') then result := Ord(_SQLSTATE)
+        else if TokenUpper = ('START') then result := Ord(_START)
         else if TokenUpper = ('SUBSTRING') then result := Ord(_SUBSTRING)
         else if TokenUpper = ('SUM') then result := Ord(_SUM)
         else if TokenUpper = ('SYSTEM_USER') then result := Ord(_SYSTEM_USER);

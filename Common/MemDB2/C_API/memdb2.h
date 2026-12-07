@@ -164,13 +164,15 @@
 extern "C" {
 #endif
 
-#define MDB_API_VERSION 4   /* 2: mdb_data_read_blob_prefix, mdb_key_add_blob
+#define MDB_API_VERSION 5   /* 2: mdb_data_read_blob_prefix, mdb_key_add_blob
                                3: mdb_db_open_ex, mdb_db_checkpoint_ex
                                4: SQL NULLs (MDB_OPEN_SQL_NULLS, MDB_ERR_NULL,
                                   mdb_data_read_is_null, mdb_data_write_null,
                                   mdb_key_add_null), MDB_INDEX_NOT_NULL,
                                   mdb_fk_get_strict_match,
-                                  mdb_fk_set_strict_match */
+                                  mdb_fk_set_strict_match
+                               5: mdb_data_find_near, MDB_ACCESS_READ_RW_SHARE,
+                                  MDB_ACCESS_WRITE_RW_SHARE */
 
 typedef uint64_t mdb_handle;
 
@@ -211,10 +213,24 @@ typedef struct mdb_guid {
 #define MDB_FT_BLOB    6
 #define MDB_FT_GUID    7
 
-/* Transaction access modes. */
+/* Transaction access modes. Transactions run together in groups: readers
+   in MDB_ACCESS_READ_SHARED with each other; MDB_ACCESS_READ_RW_SHARE and
+   MDB_ACCESS_WRITE_RW_SHARE with each other; MDB_ACCESS_WRITE_EXCLUSIVE on
+   its own. Transactions in the shared write group can fail with a
+   concurrency error because of another transaction's change (retry them).
+   MDB_ACCESS_READ_SHARED      read only; blocks writers while it runs.
+   MDB_ACCESS_WRITE_EXCLUSIVE  read and write, alone.
+   MDB_ACCESS_WRITE_RW_SHARE   read and write, alongside other shared
+                               writers and readers. Same value as the
+                               original name MDB_ACCESS_READ_WRITE_SHARED,
+                               which remains valid.
+   MDB_ACCESS_READ_RW_SHARE    read only, alongside shared writers. Since
+                               API version 5. */
 #define MDB_ACCESS_READ_SHARED        0
 #define MDB_ACCESS_WRITE_EXCLUSIVE    1
 #define MDB_ACCESS_READ_WRITE_SHARED  2
+#define MDB_ACCESS_WRITE_RW_SHARE     2
+#define MDB_ACCESS_READ_RW_SHARE      3
 
 /* Transaction sync modes. */
 #define MDB_SYNC_LAZY_WRITE     0
@@ -322,7 +338,8 @@ MDB_API int32_t MDB_CALL mdb_db_checkpoint(mdb_handle db);
    MDB_CHECKPOINT_ASYNC: the call still blocks the caller until the
    checkpoint has been written (unlike MDB_OPEN_ASYNC), but other
    transactions can proceed at the same time. Only transactions using
-   MDB_ACCESS_READ_WRITE_SHARED can run while it is written; others wait.
+   MDB_ACCESS_WRITE_RW_SHARE (MDB_ACCESS_READ_WRITE_SHARED) or
+   MDB_ACCESS_READ_RW_SHARE can run while it is written; others wait.
    WARNING: after an asynchronous checkpoint the order in which rows are
    visited without an index (mdb_data_locate with no index name, below
    MDB_ISO_SNAPSHOT) may change permanently. Index order is unaffected. */
@@ -414,6 +431,20 @@ MDB_API int32_t MDB_CALL mdb_data_find(mdb_handle data, const char *index_name, 
    checking the index fields, to visit all matching rows. */
 MDB_API int32_t MDB_CALL mdb_data_find_edge(mdb_handle data, int32_t pos, const char *index_name,
                                             mdb_handle key, int32_t *out_found);
+/* Inexact find: selects the row equal to the key if there is one, otherwise
+   one of the two rows either side of where the key would be: the last row
+   below it or the first row above it (which one is not defined). Step with
+   mdb_data_locate(MDB_POS_NEXT / MDB_POS_PREVIOUS, same index) at most once
+   to reach the side you want, comparing the index fields to tell where you
+   are. *out_found is 0 only when the index has no rows visible to the
+   transaction. With duplicate keys, an exact match may select any of them;
+   use mdb_data_find_edge for the first or last.
+   The key must have a value for every indexed field. To search on leading
+   fields only, put a value below every real one in the trailing fields
+   (in SQL NULL mode, mdb_key_add_null: NULLs sort before all values) and
+   step forward. Since API version 5. */
+MDB_API int32_t MDB_CALL mdb_data_find_near(mdb_handle data, const char *index_name, mdb_handle key,
+                                            int32_t *out_found);
 MDB_API int32_t MDB_CALL mdb_data_row_selected(mdb_handle data, int32_t *out_selected);
 MDB_API int32_t MDB_CALL mdb_data_append(mdb_handle data);
 MDB_API int32_t MDB_CALL mdb_data_post(mdb_handle data);
@@ -468,7 +499,7 @@ MDB_API int32_t MDB_CALL mdb_data_write_null(mdb_handle data, const char *field)
  * Blob key values are copied into the key, so the caller's buffer can be
  * reused at once. Blob indexes order by length first, then by an internal
  * byte comparison, so they suit exact-match searches (mdb_data_find); edge
- * searches on a blob index do not follow lexicographic byte order.
+ * and near searches on a blob index do not follow lexicographic byte order.
  * ------------------------------------------------------------------------- */
 
 MDB_API int32_t MDB_CALL mdb_key_create(mdb_handle *out_key);

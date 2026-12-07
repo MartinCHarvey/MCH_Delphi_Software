@@ -6,7 +6,7 @@
         <MainSource>SQL92ParserTest.dpr</MainSource>
         <Base>True</Base>
         <Config Condition="'$(Config)'==''">Debug</Config>
-        <Platform Condition="'$(Platform)'==''">Win32</Platform>
+        <Platform Condition="'$(Platform)'==''">Win64</Platform>
         <TargetedPlatforms>3</TargetedPlatforms>
         <AppType>Application</AppType>
     </PropertyGroup>
@@ -50,6 +50,18 @@
         <CfgParent>Base</CfgParent>
         <Base>true</Base>
     </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='Win32' and '$(Cfg_2)'=='true') or '$(Cfg_2_Win32)'!=''">
+        <Cfg_2_Win32>true</Cfg_2_Win32>
+        <CfgParent>Cfg_2</CfgParent>
+        <Cfg_2>true</Cfg_2>
+        <Base>true</Base>
+    </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='Win64' and '$(Cfg_2)'=='true') or '$(Cfg_2_Win64)'!=''">
+        <Cfg_2_Win64>true</Cfg_2_Win64>
+        <CfgParent>Cfg_2</CfgParent>
+        <Cfg_2>true</Cfg_2>
+        <Base>true</Base>
+    </PropertyGroup>
     <PropertyGroup Condition="'$(Base)'!=''">
         <DCC_Define>USE_WINDOWS_LOCKS;OMIT_COCO;INCLYYSTYPE;$(DCC_Define)</DCC_Define>
         <VerInfo_Keys>CompanyName=;FileDescription=;FileVersion=1.0.0.0;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=;ProductVersion=1.0.0.0;Comments=</VerInfo_Keys>
@@ -75,7 +87,6 @@
         <DCC_Namespace>Winapi;System.Win;Data.Win;Datasnap.Win;Web.Win;Soap.Win;Xml.Win;Bde;$(DCC_Namespace)</DCC_Namespace>
         <Manifest_File>$(BDS)\bin\default_app.manifest</Manifest_File>
         <VerInfo_Locale>1033</VerInfo_Locale>
-        <VerInfo_Keys>CompanyName=;FileDescription=;FileVersion=1.0.0.0;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=;ProductVersion=1.0.0.0;Comments=</VerInfo_Keys>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base_Win64)'!=''">
         <VerInfo_Locale>1033</VerInfo_Locale>
@@ -85,7 +96,7 @@
         <DCC_UsePackage>bindcompfmx;DBXSqliteDriver;fmx;MCHCOmponents;rtl;dbrtl;DbxClientDriver;IndySystem;TeeDB;bindcomp;vclib;DBXInterBaseDriver;Tee;DataSnapCommon;xmlrtl;ibxpress;DbxCommonDriver;vclimg;IndyProtocols;dbxcds;DBXMySQLDriver;MetropolisUILiveTile;vclactnband;bindengine;vcldb;soaprtl;bindcompdbx;vcldsnap;bindcompvcl;FMXTee;TeeUI;vclie;vcltouch;CustomIPTransport;vclribbon;VclSmp;dsnap;IndyIPServer;Intraweb;fmxase;vcl;IndyCore;IndyIPCommon;CloudService;dsnapcon;FmxTeeUI;inet;fmxobj;vclx;inetdbxpress;webdsnap;fmxdae;dbexpress;adortl;IndyIPClient;$(DCC_UsePackage)</DCC_UsePackage>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_1)'!=''">
-        <DCC_Define>DEBUG;$(DCC_Define)</DCC_Define>
+        <DCC_Define>DEBUG;USE_TRACKABLES;$(DCC_Define)</DCC_Define>
         <DCC_DebugDCUs>true</DCC_DebugDCUs>
         <DCC_Optimize>false</DCC_Optimize>
         <DCC_GenerateStackFrames>true</DCC_GenerateStackFrames>
@@ -109,6 +120,16 @@
         <DCC_SymbolReferenceInfo>0</DCC_SymbolReferenceInfo>
         <DCC_DebugInformation>false</DCC_DebugInformation>
     </PropertyGroup>
+    <PropertyGroup Condition="'$(Cfg_2_Win32)'!=''">
+        <VerInfo_Locale>1033</VerInfo_Locale>
+        <Manifest_File>$(BDS)\bin\default_app.manifest</Manifest_File>
+        <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Cfg_2_Win64)'!=''">
+        <VerInfo_Locale>1033</VerInfo_Locale>
+        <Manifest_File>$(BDS)\bin\default_app.manifest</Manifest_File>
+        <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
+    </PropertyGroup>
     <ItemGroup>
         <DelphiCompile Include="$(MainSource)">
             <MainSource>MainSource</MainSource>
@@ -131,6 +152,32 @@
         <DCCReference Include="..\..\..\LockAbstractions\LockAbstractions.pas"/>
         <DCCReference Include="..\..\..\SRWLockWrapper\SRWLockWrapper.pas"/>
         <DCCReference Include="..\SQL92Data.pas"/>
+        <DCCReference Include="..\..\..\Reffed\Reffed.pas"/>
+        <DCCReference Include="..\..\..\PComp\PComp.pas"/>
+        <DCCReference Include="..\..\..\CachedStream\BufferedFileStream.pas"/>
+        <DCCReference Include="..\..\..\Indexed Store\IndexedStore.pas"/>
+        <DCCReference Include="..\..\..\Parallelizer\Parallelizer.pas"/>
+        <DCCReference Include="..\..\..\LockAbstractions\TinyLock.pas"/>
+        <DCCReference Include="..\..\..\LockAbstractions\RWWLock.pas"/>
+        <DCCReference Include="..\..\..\CoWTree\CoWTree.pas"/>
+        <DCCReference Include="..\..\..\LockedSList\LockedSList.pas"/>
+        <DCCReference Include="..\..\..\LockedSList\LSLCache.pas"/>
+        <DCCReference Include="..\..\..\LockAbstractions\StripedLock.pas"/>
+        <DCCReference Include="..\..\MemDB2.pas"/>
+        <DCCReference Include="..\..\MemDB2Api.pas"/>
+        <DCCReference Include="..\..\MemDB2BufBase.pas"/>
+        <DCCReference Include="..\..\MemDB2Buffered.pas"/>
+        <DCCReference Include="..\..\MemDB2Indexing.pas"/>
+        <DCCReference Include="..\..\MemDB2Journal.pas"/>
+        <DCCReference Include="..\..\MemDB2Misc.pas"/>
+        <DCCReference Include="..\..\MemDB2ObjectCaches.pas"/>
+        <DCCReference Include="..\..\MemDB2SQLApi.pas"/>
+        <DCCReference Include="..\..\MemDB2Streamable.pas"/>
+        <DCCReference Include="..\..\MemDB2Utils.pas"/>
+        <DCCReference Include="..\..\..\WorkItems\DLThreadQueue.pas"/>
+        <DCCReference Include="..\..\..\NullStream\NullStream.pas"/>
+        <DCCReference Include="..\..\..\PatchFreeMem\PatchFreeMem.pas"/>
+        <DCCReference Include="..\..\Test\MemDB2TestMisc.pas"/>
         <None Include="..\sql-92.bnf"/>
         <None Include="..\prebuild_tply.bat"/>
         <None Include="..\SQL92Grammar.l"/>

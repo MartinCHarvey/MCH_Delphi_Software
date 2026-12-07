@@ -34,7 +34,8 @@ uses
   Trackables,
 {$ENDIF}
   SysUtils, Classes, MemDB2Misc, MemDB2Streamable, MemDB2Journal,
-  MemDB2Buffered, MemDB2API, LockAbstractions, RWWLock, MemDB2BufBase, Reffed;
+  MemDB2Buffered, MemDB2API, LockAbstractions, RWWLock, MemDB2BufBase, Reffed,
+  MemDB2SQLApi;
 
 type
   PReffedList = ^TReffedList;
@@ -122,9 +123,9 @@ type
     procedure RollbackAndFree(LowMemory: boolean = false);
 
     //Public but internal use only.
-    procedure RegisterCreatedApi(Api: TMemDBApi);
+    procedure RegisterCreatedApi(Api: TMemDBTransactedAPI);
     //Public but internal use only.
-    procedure DeregisterCreatedApi(Api: TMemDBApi);
+    procedure DeregisterCreatedApi(Api: TMemDBTransactedAPI);
     //Public but internal use only.
     procedure CheckNoDanglingTransactionRefs(CanRaise: boolean);
 
@@ -155,6 +156,7 @@ type
   private
     FDB: TMemDB;
     FSessionTransactions: TList;
+    FSessionAPIs: TList;
     FTempStorageMode: TTempStorageMode;
     FClosing: boolean;
   public
@@ -165,6 +167,13 @@ type
     constructor Create;
     //Public but internal use only.
     destructor Destroy; override;
+
+    function GetSQLAPI: TMemAPISQL;
+
+    //Public but internal use only.
+    procedure RegisterCreatedApi(Api: TMemDbGlobalAPI);
+    //Public but internal use only.
+    procedure DeregisterCreatedApi(Api: TMemDbGlobalAPI);
 
     property ParentDB: TMemDB read FDB;
     //No locking for this, does not need to be critically in step.
@@ -236,7 +245,7 @@ type
     function GetLastError: string;
   public
     //Public but internal use only.
-    procedure CustomiseAPIObject(APIObject: TMemDBAPI);
+    procedure CustomiseAPIObject(APIObject: TMemDBBaseAPI);
 
     constructor Create;
     destructor Destroy; override;
@@ -268,6 +277,7 @@ const
   S_DB_SESSION_NOT_FOUND = 'Session not found';
   S_DB_HAS_SESSIONS = 'DB has open sessions.';
   S_DB_SESSION_HAS_TRANSACTIONS = 'Session has open transactions';
+  S_DB_SESSION_HAS_GLOBAL_APIS = 'Session has open API objects';
   S_DB_TRANSACTION_NOT_FOUND = 'Transaction not found';
   S_COMMIT_ROLLBACK_IN_PROGRESS = 'Commit or rollback for this transaction already in progress.';
   S_COMMIT_OR_ROLLBACK_BEFORE_FREE = 'Transactions should be committed or rolled back before destroying. Are you calling an inherited ''Free'' function? ';
@@ -431,7 +441,7 @@ function TMemDBTransaction.GetAPI: TMemAPIDatabase;
 begin
   Assert(not FCommitedOrRolledBack);
   Assert(FCommitRollbackInProgress = tiptNone);
-  result := FDB.FDatabase.Interfaced.GetAPIObject(self, APIDatabase) as TMemAPIDatabase;
+  result := FDB.FDatabase.Interfaced.GetTransactedAPIObject(self, APIDatabase) as TMemAPIDatabase;
   if Assigned(result) then
     FDB.CustomiseAPIObject(result);
 end;
@@ -456,7 +466,7 @@ begin
   FLocalContext.PRegisteredList := @FEntitiesRegistered;
 end;
 
-procedure TMemDbTransaction.RegisterCreatedApi(Api: TMemDBApi);
+procedure TMemDbTransaction.RegisterCreatedApi(Api: TMemDBTransactedAPI);
 begin
   FApiObjectLock.Acquire;
   try
@@ -467,7 +477,7 @@ begin
   end;
 end;
 
-procedure TMemDbTransaction.DeregisterCreatedApi(Api: TMemDBApi);
+procedure TMemDbTransaction.DeregisterCreatedApi(Api: TMemDBTransactedAPI);
 begin
   FApiObjectLock.Acquire;
   try
@@ -553,6 +563,7 @@ constructor TMemDBSession.Create;
 begin
   inherited;
   FSessionTransactions := TList.Create;
+  FSessionAPIs := TList.Create;
 end;
 
 destructor TMemDBSession.Destroy;
@@ -561,12 +572,45 @@ begin
     FDB.RemoveSession(self);
   Assert((not Assigned(FSessionTransactions)) or (FSessionTransactions.Count = 0));
   FSessionTransactions.Free;
+  Assert((not Assigned(FSessionAPIs) or (FSessionAPIs.Count = 0)));
+  FSessionAPIs.Free;
   inherited;
+end;
+
+function TMemDBSession.GetSQLAPI: TMemAPISQL;
+begin
+  result := FDB.FDatabase.Interfaced.GetGlobalAPIObject(self, APISQL) as TMemAPISQL;
+  if Assigned(result) then
+    FDB.CustomiseAPIObject(result);
+end;
+
+procedure TMemDBSession.RegisterCreatedApi(Api: TMemDbGlobalAPI);
+begin
+  FDB.FSessionLock.Acquire;
+  try
+    if FClosing then
+      raise EMemDBException.Create(S_DB_SESSION_NOT_FOUND);
+    Assert(FSessionAPIs.IndexOf(Api) < 0);
+    FSessionAPIs.Add(Api);
+  finally
+    FDB.FSessionLock.Release;
+  end;
+end;
+
+procedure TMemDBSession.DeregisterCreatedApi(Api: TMemDbGlobalAPI);
+begin
+  FDB.FSessionLock.Acquire;
+  try
+    Assert(FSessionAPIs.IndexOf(Api) >= 0);
+    FSessionAPIs.Remove(Api);
+  finally
+    FDB.FSessionLock.Release;
+  end;
 end;
 
 { TMemDB }
 
-procedure TMemDB.CustomiseAPIObject(APIObject: TMemDBAPI);
+procedure TMemDB.CustomiseAPIObject(APIObject: TMemDBBaseAPI);
 begin
   APIObject.SetCompatOptions(FStartupOpts.Compat);
   //For future: Any more general customisation of API objects
@@ -779,7 +823,7 @@ begin
     //If it's a rollback then I won't, and will clean up for you.
     Transaction.CheckNoDanglingTransactionRefs(Commit);
 
-    if not (Transaction.FMode in [amReadWriteShared, amWriteExclusive]) then
+    if not (Transaction.FMode in [amWriteRWShare, amWriteExclusive]) then
     begin
       if Commit then
       begin
@@ -823,8 +867,6 @@ begin
   //If failed commit, hold the R/W lock.
   //If good commit, drop the lock, and flush data.
   //If failed rollback, DB in error, exception swallowed, and drop the R/W lock.
-
-  Assert(Transaction.FMode in [amReadShared, amWriteExclusive, amReadWriteShared]);
 
   //Normal RWW lock drop.
   if LockAbstractions.InterlockedCompareExchange(Transaction.FRWWLocked,
@@ -912,12 +954,11 @@ begin
       FSessionLock.Release;
     end;
 
-    Assert(Mode in [amReadShared, amWriteExclusive, amReadWriteShared]);
     FRWWLock.Acquire(DBAccessModeToLockReason(Mode));
     result.FRWWLocked := Ord(true);
     ExceptCleardownPhase := ExceptFullCleardown;
 
-    result.FCRInterface := FDatabase.Interfaced.GetAPIObject(result, APIInternalCommitRollback)
+    result.FCRInterface := FDatabase.Interfaced.GetTransactedAPIObject(result, APIInternalCommitRollback)
       as TMemAPIDatabaseInternal;
     Assert(Assigned(result));
     result.FCRInterface.SetCallbackInterface(self.FCommitApiCallbacks);
@@ -979,8 +1020,10 @@ procedure TMemDB.RemoveSession(Session: TMemDBSession);
 var
   idx: integer;
   TRList: TList;
+  SAPIList: TList;
 begin
   TRList := TList.Create;
+  SAPIList := TList.Create;
   try
     FSessionLock.Acquire;
     try
@@ -992,14 +1035,30 @@ begin
       if Session.FSessionTransactions.Count > 0 then
         raise EMemDBException.Create(S_DB_SESSION_HAS_TRANSACTIONS);
 {$ELSE}
-      Session.FClosing := true;
       //Quietly clear the transactions down for this session.
       for idx := 0 to Pred(Session.FSessionTransactions.Count) do
         TrList.Add(TMemDBTransaction(Session.FSessionTransactions.Items[idx]).AddRef);
 {$ENDIF}
+{$IF COMPLAIN_LEAKED_GLOBAL_APIS}
+      if Session.FSessionAPIs.Count > 0 then
+        raise EMemDBException.Create(S_DB_SESSION_HAS_GLOBAL_APIS);
+{$ELSE}
+      //Quietly clear down the API objects for this session.
+      for idx := 0 to Pred(Session.FSessionAPIs.Count) do
+        SAPIList.Add(Session.FSessionAPIs.Items[idx]);
+{$ENDIF}
+      Session.FClosing := true;
     finally
       FSessionLock.Release;
     end;
+
+    //Free API's before transactions.
+    for idx := 0 to Pred(SAPIList.Count) do
+      try
+        TMemDBGlobalAPI(SAPIList[idx]).Free;
+      except
+        ; //Swallow the exception (wrong state, not in lists). TODO - Anything else?
+      end;
 
     for idx := 0 to Pred(TrList.Count) do
       try
@@ -1021,6 +1080,7 @@ begin
     for idx := 0 to Pred(TrList.Count) do
       TMemDBTransaction(TrList[idx]).Release;
     TRList.Free;
+    SAPIList.Free;
   end;
 end;
 
@@ -1495,7 +1555,7 @@ begin
   ReplayDets.Compat := FStartupOpts.Compat;
   ReplayDets.Initial := Initial;
 
-  API := FDatabase.Interfaced.GetAPIObject(nil, APIInternalCommitRollback)
+  API := FDatabase.Interfaced.GetTransactedAPIObject(nil, APIInternalCommitRollback)
     as TMemAPIDatabaseInternal;
   Assert(Assigned(API));
   CustomiseAPIObject(API);

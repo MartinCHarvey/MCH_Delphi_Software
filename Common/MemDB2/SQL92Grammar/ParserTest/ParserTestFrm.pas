@@ -60,7 +60,7 @@ implementation
 
 {$R *.fmx}
 
-uses SQL92Grammar_lexer, lexlib_oo, SQL92Grammar_parser;
+uses SQL92Grammar_lexer, lexlib_oo, SQL92Grammar_parser, MemDB2TestMisc;
 
 procedure TForm1.SQLNodesToView(Node: TSqlSynNode);
 
@@ -97,20 +97,32 @@ var
   OutStream: TMemoryStream;
   Pos: int64;
   PRet: integer;
+  TempList: TStringList;
+  StartTime, EndTime: TDateTime;
 begin
   P := SQL92GrammarParser.Create;
   try
     P.Lexer.yyinput := InStream;
     Pos := P.Lexer.yyinput.Position;
     P.Lexer.yyoutput := TMemoryStream.Create;
-
+    StartTime := Now;
     PRet := P.WrappedParse;
+    EndTime := Now;
     P.Lexer.yyoutput.Seek(0, soFromBeginning);
     OutputMemo.Lines.Clear;
     if (PRet = 0) then
     begin
       SQLNodesToView(P.ParseResult);
+      OutputMemo.Lines.Add('Parse time: ' + ElapsedToTimeStr(EndTime - StartTime));
       OutputMemo.Lines.Add(P.ParseResult.TreeAsText);
+      OutputMemo.Lines.Add('');
+      TempList := TStringList.Create;
+      try
+        TempList.LoadFromStream(P.Lexer.yyoutput);
+        OutputMemo.Lines.AddStrings(TempList);
+      finally
+        TempList.Free;
+      end;
     end
     else
     begin

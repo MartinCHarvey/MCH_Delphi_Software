@@ -45,7 +45,7 @@ type
   //as permissions checking.
 
   //Database level operations.
-  TMemAPIDBTopLevel = class(TMemDBAPI)
+  TMemAPIDBTopLevel = class(TMemDBTransactedAPI)
   protected
     function GetInterfacedObject: TMemDBDatabase;
     property DB: TMemDBDatabase read GetInterfacedObject;
@@ -82,13 +82,13 @@ type
   public
     procedure CreateTable(Name: string);
     procedure CreateForeignKey(Name: string);
-    function GetAPIObjectFromEntity(Name: string; API: TMemDBAPIId; RaiseIfNoApiOrEntity: boolean = false): TMemDBAPI;
+    function GetAPIObjectFromEntity(Name: string; API: TMemDBAPIId; RaiseIfNoApiOrEntity: boolean = false): TMemDBTransactedAPI;
     procedure RenameTableOrKey(OldName, NewName: string);
     procedure DeleteTableOrKey(Name: string);
     function GetEntityNames: TStringList;
   end;
 
-  TMemAPITable = class(TMemDBAPI)
+  TMemAPITable = class(TMemDBTransactedAPI)
   protected
     //Sorry, checks for data and layout changes in separate places.
     procedure CheckNoDataChanges;
@@ -144,6 +144,13 @@ type
     function FindByMultiFieldIndex(IdxName: string;
                           const DataRecs: TMemDbFieldDataRecs): boolean;
 
+    //Inexact match - when you want to find something close to
+    //the record, and you're happy to do next/prev by index to get there.
+    function FindNearByIndex(IdxName: string;
+                          const Data: TMemDbFieldDataRec): boolean;
+    function FindNearByMultiFieldIndex(IdxName: string;
+                          const DataRecs: TMemDbFieldDataRecs): boolean;
+
     //FindEdgeByIndex lets you find first/last entries with a given value.
     // With GetNext / GetPrevious
     //(i.e. "SELECT * FROM WHERE 'key_field' = ).
@@ -168,7 +175,7 @@ type
   end;
 
   //Foreign key operations.
-  TMemAPIForeignKey = class(TMemDBAPI)
+  TMemAPIForeignKey = class(TMemDBTransactedAPI)
   protected
     function GetInterfacedObject: TMemDBForeignKey;
     property ForeignKey: TMemDbForeignKey read GetInterfacedObject;
@@ -199,8 +206,9 @@ type
     procedure API_RenameTableOrKey(T: TObject; OldName, NewName: string);
     procedure API_DeleteTableOrKey(T: TObject; Name: string);
     function API_GetEntityNames(T: TObject): TStringList;
-    function API_GetAPIObjectFromEntity(T: TObject; Name: string; API: TMemDBAPIId; RaiseIfNoApiOrEntity: boolean = false): TMemDBAPI;
-    function HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;override;
+    function API_GetAPIObjectFromEntity(T: TObject; Name: string; API: TMemDBAPIId; RaiseIfNoApiOrEntity: boolean = false): TMemDBTransactedAPI;
+    function HandleTransactedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI; override;
+    function HandleGlobalObjRequest(Session: TObject; ID: TMemDBAPIId): TMemDBGlobalAPI; override;
 
     property Policies: TOptimizePolicies read FPolicies write FPolicies;
   end;
@@ -238,7 +246,8 @@ type
     function API_DataFindByIndex(T: TObject;
                                 TidLocalHint: TTidLocal;
                                 IdxName: string;
-                                const DataRecs: TMemDbFieldDataRecs): TMemDBCursor; //Returns cursor
+                                const DataRecs: TMemDbFieldDataRecs;
+                                _Near: boolean): TMemDBCursor; //Returns cursor
 
     function API_DataFindEdgeByIndex(T:TObject;
                                      TidLocalHint: TTidLocal;
@@ -272,7 +281,7 @@ type
                                     FieldName: string): integer;
 
   public
-    function HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;override;
+    function HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI;override;
   end;
 
   TMemDBForeignKey = class(TMemDbForeignKeyPersistent)
@@ -295,7 +304,7 @@ type
     function API_GetStrictMatch(T: TObject): boolean;
     procedure API_SetStrictMatch(T: TObject; StrictMatch: boolean);
   public
-    function HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;override;
+    function HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI;override;
   end;
 
 function MakeStream(StorageMode: TTempStorageMode): TStream;
@@ -304,7 +313,7 @@ implementation
 
 uses
   MemDB2, SysUtils, IoUtils, BufferedFileStream, Math, NullStream,
-  LockAbstractions;
+  LockAbstractions, MemDB2SQLApi;
 
 const
   S_API_POST_OR_DISCARD_BEFORE_NAVIGATING =
@@ -706,7 +715,7 @@ begin
   result := DB.API_GetEntityNames(FAssociatedTransaction);
 end;
 
-function TMemAPIDatabase.GetAPIObjectFromEntity(Name: string; API: TMemDBAPIId; RaiseIfNoApiOrEntity: boolean): TMemDBAPI;
+function TMemAPIDatabase.GetAPIObjectFromEntity(Name: string; API: TMemDBAPIId; RaiseIfNoApiOrEntity: boolean): TMemDBTransactedAPI;
 begin
   result := DB.API_GetApiObjectFromEntity(FAssociatedTransaction,Name, API, RaiseIfNoApiOrEntity);
 end;
@@ -881,7 +890,7 @@ begin
       if DataRecs[i].Null then
         raise EMemDBAPIException.Create(S_API_COMPATIBILITY_NOT_HANDLING_NULL);
 
-  NCursor := Table.API_DataFindByIndex(FAssociatedTransaction, FTidLocalHint, IdxName, DataRecs);
+  NCursor := Table.API_DataFindByIndex(FAssociatedTransaction, FTidLocalHint, IdxName, DataRecs, false);
   if NCursor <> FCursor then
   begin
     FCursor.Free;
@@ -891,6 +900,40 @@ begin
   if result then
     Table.API_DataReadRow(FAssociatedTransaction, FTidLocalHint, FCursor, FFieldList);
 end;
+
+function TMemAPITableData.FindNearByIndex(IdxName: string;
+                                      const Data: TMemDbFieldDataRec): boolean;
+var
+  DataRecs: TMemDbFieldDataRecs;
+begin
+  SetLength(DataRecs,1);
+  DataRecs[0] := Data;
+  result := FindNearByMultiFieldIndex(IdxName, DataRecs);
+end;
+
+function TMemAPITableData.FindNearByMultiFieldIndex(IdxName: string;
+                                        const DataRecs: TMemDbFieldDataRecs): boolean;
+var
+  NCursor:TMemDBCursor;
+  i: integer;
+begin
+  DiscardInternal;
+  if not FApiOpts.SQLHandleNulls then
+    for i := 0 to Pred(Length(DataRecs)) do
+      if DataRecs[i].Null then
+        raise EMemDBAPIException.Create(S_API_COMPATIBILITY_NOT_HANDLING_NULL);
+
+  NCursor := Table.API_DataFindByIndex(FAssociatedTransaction, FTidLocalHint, IdxName, DataRecs, true);
+  if NCursor <> FCursor then
+  begin
+    FCursor.Free;
+    FCursor := NCursor;
+  end;
+  result := Assigned(FCursor);
+  if result then
+    Table.API_DataReadRow(FAssociatedTransaction, FTidLocalHint, FCursor, FFieldList);
+end;
+
 
 function TMemAPITableData.FindEdgeByIndex(Pos: TMemAPIPosition; IdxName: string;
                                           const Data: TMemDbFieldDataRec): boolean;
@@ -1345,7 +1388,7 @@ begin
   end;
 end;
 
-function TMemDBDatabase.API_GetAPIObjectFromEntity(T: TObject; Name: string; API: TMemDBAPIId; RaiseIfNoApiOrEntity: boolean): TMemDBAPI;
+function TMemDBDatabase.API_GetAPIObjectFromEntity(T: TObject; Name: string; API: TMemDBAPIId; RaiseIfNoApiOrEntity: boolean): TMemDBTransactedAPI;
 var
   Tr: TMemDbTransaction;
   AB: TBufSelector;
@@ -1358,7 +1401,7 @@ begin
   if Assigned(Entity) then
   begin
     try
-      result := Entity.Interfaced.GetAPIObject(Tr, API, RaiseIfNoApiOrEntity);
+      result := Entity.Interfaced.GetTransactedAPIObject(Tr, API, RaiseIfNoApiOrEntity);
       if Assigned(result) then
       begin
         if (result is TMemAPITableData) then
@@ -1379,7 +1422,7 @@ begin
   end;
 end;
 
-function TMemDBDatabase.HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;
+function TMemDBDatabase.HandleTransactedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI;
 begin
   result := inherited;
   if not Assigned(result) then
@@ -1388,6 +1431,20 @@ begin
     begin
       case ID of
         APIDatabase: result := TMemAPIDatabase.Create;
+      end;
+    end;
+  end;
+end;
+
+function TMemDBDatabase.HandleGlobalObjRequest(Session: TObject; ID: TMemDBAPIId): TMemDBGlobalAPI;
+begin
+  result := inherited;
+  if not Assigned(result) then
+  begin
+    if Assigned(Session) then
+    begin
+      case ID of
+        APISQL: result := TMemAPISQL.Create;
       end;
     end;
   end;
@@ -1710,7 +1767,7 @@ begin
   end;
 end;
 
-function TMemDBTable.HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;
+function TMemDBTable.HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI;
 begin
   result := inherited;
   if not Assigned(result) then
@@ -1753,7 +1810,8 @@ end;
 function TMemDBTable.API_DataFindByIndex(T:TObject;
                             TidLocalHint: TTidLocal;
                             IdxName: string;
-                            const DataRecs: TMemDbFieldDataRecs): TMemDbCursor; //Returns cursor
+                            const DataRecs: TMemDbFieldDataRecs;
+                            _Near: boolean): TMemDbCursor; //Returns cursor
 var
   IRootGeneric: TMemDBIndexGeneric;
   IRoot: TMemDBIndex;
@@ -1781,7 +1839,7 @@ begin
   if Length(DataRecs)<> Length(FieldDefs) then
     raise EMemDBAPIException.Create(S_API_SEARCH_REQURES_CORRECT_FIELD_COUNT);
   //More detailed check of field format later on.
-  result := TidLocalHint.UserFindRowByIndexRoot(Idx, FieldDefs, FieldAbsIdxs, IRoot, DataRecs);
+  result := TidLocalHint.UserFindRowByIndexRoot(Idx, FieldDefs, FieldAbsIdxs, IRoot, DataRecs, _Near);
 end;
 
 function TMemDBTable.API_DataFindEdgeByIndex(T: TObject;
@@ -1823,7 +1881,7 @@ begin
   if Length(DataRecs) <> Length(IndexFieldDefs) then
     raise EMemDBAPIException.Create(S_API_SEARCH_REQURES_CORRECT_FIELD_COUNT);
   //More detailed check of field format later on.
-  Cur := TidLocalHint.UserFindRowByIndexRoot(Idx, IndexFieldDefs, FieldAbsIdxs, IRoot, DataRecs);
+  Cur := TidLocalHint.UserFindRowByIndexRoot(Idx, IndexFieldDefs, FieldAbsIdxs, IRoot, DataRecs, false);
   Next := nil;
   result := nil;
   try
@@ -2017,7 +2075,7 @@ end;
 
 { TMemDBForeignKey}
 
-function TMemDBForeignKey.HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;
+function TMemDBForeignKey.HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI;
 begin
   result := inherited;
   if not Assigned(result) then

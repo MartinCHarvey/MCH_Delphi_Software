@@ -68,7 +68,9 @@ const
   //4: SQL NULLs (MDB_OPEN_SQL_NULLS, MDB_ERR_NULL, mdb_data_read_is_null,
   //   mdb_data_write_null, mdb_key_add_null), MDB_INDEX_NOT_NULL,
   //   foreign key strict matching (mdb_fk_get/set_strict_match).
-  MDB_CAPI_VERSION = 4;
+  //5: mdb_data_find_near, MDB_ACCESS_READ_RW_SHARE (MDB_ACCESS_WRITE_RW_SHARE
+  //   is a new name for MDB_ACCESS_READ_WRITE_SHARED).
+  MDB_CAPI_VERSION = 5;
 
   //Status codes.
   MDB_OK = 0;
@@ -99,10 +101,12 @@ const
   MDB_FT_BLOB = 6;
   MDB_FT_GUID = 7;
 
-  //Transaction access modes.
-  MDB_ACCESS_READ_SHARED = 0;
-  MDB_ACCESS_WRITE_EXCLUSIVE = 1;
-  MDB_ACCESS_READ_WRITE_SHARED = 2;
+  //Transaction access modes. Values 0..2 are unchanged since version 1.
+  MDB_ACCESS_READ_SHARED = 0;          //amReadShared
+  MDB_ACCESS_WRITE_EXCLUSIVE = 1;      //amWriteExclusive
+  MDB_ACCESS_READ_WRITE_SHARED = 2;    //amWriteRWShare (original name)
+  MDB_ACCESS_WRITE_RW_SHARE = 2;       //amWriteRWShare. Since version 5.
+  MDB_ACCESS_READ_RW_SHARE = 3;        //amReadRWShare. Since version 5.
 
   //Transaction sync modes.
   MDB_SYNC_LAZY_WRITE = 0;
@@ -220,6 +224,8 @@ function mdb_data_locate(data: TMDBHandle; pos: Integer; index_name: PAnsiChar; 
 function mdb_data_find(data: TMDBHandle; index_name: PAnsiChar; key: TMDBHandle; out_found: PMDBInt32): Integer; cdecl;
 function mdb_data_find_edge(data: TMDBHandle; pos: Integer; index_name: PAnsiChar;
   key: TMDBHandle; out_found: PMDBInt32): Integer; cdecl;
+function mdb_data_find_near(data: TMDBHandle; index_name: PAnsiChar; key: TMDBHandle;
+  out_found: PMDBInt32): Integer; cdecl;
 function mdb_data_row_selected(data: TMDBHandle; out_selected: PMDBInt32): Integer; cdecl;
 function mdb_data_append(data: TMDBHandle): Integer; cdecl;
 function mdb_data_post(data: TMDBHandle): Integer; cdecl;
@@ -744,7 +750,8 @@ begin
   case V of
     MDB_ACCESS_READ_SHARED: result := amReadShared;
     MDB_ACCESS_WRITE_EXCLUSIVE: result := amWriteExclusive;
-    MDB_ACCESS_READ_WRITE_SHARED: result := amReadWriteShared;
+    MDB_ACCESS_WRITE_RW_SHARE: result := amWriteRWShare;
+    MDB_ACCESS_READ_RW_SHARE: result := amReadRWShare;
   else
     RaiseCApi(MDB_ERR_INVALID_ARG, 'Unknown access mode.');
     result := amReadShared;
@@ -1036,6 +1043,16 @@ begin
     else
       result := Data.FindByMultiFieldIndex(IdxName, Key.Recs);
   end;
+end;
+
+function DoFindNear(Data: TMemAPITableData; const IdxName: string; Key: TKeyRec): boolean;
+begin
+  if Length(Key.Recs) = 0 then
+    RaiseCApi(MDB_ERR_INVALID_ARG, 'Search key has no values.');
+  if Length(Key.Recs) = 1 then
+    result := Data.FindNearByIndex(IdxName, Key.Recs[0])
+  else
+    result := Data.FindNearByMultiFieldIndex(IdxName, Key.Recs);
 end;
 
 { ---------------------------------------------------------------------------
@@ -1431,7 +1448,7 @@ end;
 function OpenApiObject(txn: TMDBHandle; name: PAnsiChar; Out_H: PMDBHandle;
   API: TMemDBAPIId; Kind: THandleKind; const What: string): Integer;
 var
-  Obj: TMemDBAPI;
+  Obj: TMemDBTransactedAPI;
   Name_: string;
 begin
   try
@@ -1676,6 +1693,18 @@ begin
     CheckOut(out_found, 'out_found');
     out_found^ := Ord(DoFind(GetData(data), true, ToPosition(pos, true),
       InStr(index_name, 'index_name'), GetKey(key)));
+    result := Ok;
+  except
+    result := Fail(ExceptObject);
+  end;
+end;
+
+function mdb_data_find_near(data: TMDBHandle; index_name: PAnsiChar; key: TMDBHandle;
+  out_found: PMDBInt32): Integer;
+begin
+  try
+    CheckOut(out_found, 'out_found');
+    out_found^ := Ord(DoFindNear(GetData(data), InStr(index_name, 'index_name'), GetKey(key)));
     result := Ok;
   except
     result := Fail(ExceptObject);

@@ -59,11 +59,17 @@ type
   //N.B. If you add to this exception list, then
   //please update MemDBXLateExceptions
 
-  TMDBAccessMode = (amReadShared, amWriteExclusive, amReadWriteShared);
+  TMDBAccessMode = (amReadShared,
+           amReadRWShare,
+           amWriteRWShare,
+           amWriteExclusive);
   TMDBAccessModeStrings = array[TMDBAccessMode] of string;
 
+
 const
-  //Old read-write modes, now deprecated.
+  //Slightly old read-write modes, now deprecated.
+  amReadWriteShared = amWriteRWShare deprecated;
+  //Very old read-write modes, now deprecated.
   amRead = amReadShared deprecated;
   amReadWrite = amWriteExclusive deprecated;
 
@@ -169,7 +175,8 @@ type
                  APIDatabase,
                  APITableMetadata,
                  APITableData,
-                 APIForeignKey);
+                 APIForeignKey,
+                 APISQL);
 
   TMDBIsoStrings = array[TMDBIsolationLevel] of string;
   TMDBABSelTypeStrings = array[TABSelType] of string;
@@ -244,8 +251,36 @@ type
     MaxParallel: integer;
   end;
 
+  { See SQL92Grammar.y / SQL92Grammar.pas for a more detailed
+    explanation of these error options.
+    Defaults specified are more lenient than might be acceptable
+    for a production system. }
+  TMemDBSQLErrorOption = (
+    seoErrorNatCharAsUtf8,
+    seoErrorIgnoredCharSetSpecification,
+    seoErrorIgnoredCharSetDefinition,
+    seoErrorIgnoredCharSetCreation,
+    seoErrorIgnoredCharSetDrop,
+    seoErrorIgnoredTimeZoneInLiteral,
+    seoErrorRepresentCharsAsStrings,
+    seoErrorRepresentBitsAsStrings,
+    seoErrorIgnoredCharLengthDecl,
+    seoErrorIgnoredIntPrecision,
+    seoErrorIgnoredFPPrecision,
+    seoErrorIgnoredTimestampPrecision,
+    seoErrorIgnoredTimePrecision,
+    seoErrorIgnoredDateTimePrecision,
+    seoErrorIgnoredLeadFieldPrecision,
+    seoErrorIgnoredFracSecondsPrecision,
+    seoErrorIgnoredArbitraryCheckConstraint,
+    seoErrorIgnoredAssertionDefinition
+  );
+
+  TMemDBSQLErrorOptionSet = set of TMemDBSqlErrorOption;
+
   TMemDBCompatOptions = record
     SQLHandleNulls: boolean;
+    SQLErrorOptions: TMemDBSQLErrorOptionSet;
   end;
 
   TMemDBStartOptions = record
@@ -307,8 +342,10 @@ const
     = ('ptFirst', 'ptLast', 'ptNext', 'ptPrevious', 'ptInvalid');
 
   MDBAccessModeStrings: TMDBAccessModeStrings =
-    ( 'amReadShared', 'amWriteExclusive', 'amReadWriteShared');
-
+          ('amReadShared',
+           'amReadRWShare',
+           'amWriteRWShare',
+           'amWriteExclusive');
 
 var
   AllIndexAttrs, V4IndexAttrs: TMDBIndexAttrs;
@@ -482,6 +519,27 @@ begin
     //Unless otherwise specified, assume the user app is dumb, and doesn't
     //know fields can be NULL.
     Compat.SQLHandleNulls := false;
+
+    Compat.SQLErrorOptions := [
+    //seoErrorNatCharAsUtf8,
+    //seoErrorIgnoredCharSetSpecification,
+    //seoErrorIgnoredCharSetDefinition,
+    //seoErrorIgnoredCharSetCreation,
+    //seoErrorIgnoredCharSetDrop,
+    seoErrorIgnoredTimeZoneInLiteral,
+    //seoErrorRepresentCharsAsStrings,
+    //seoErrorRepresentBitsAsStrings,
+    //seoErrorIgnoredCharLengthDecl,
+    //seoErrorIgnoredIntPrecision,
+    //seoErrorIgnoredFPPrecision,
+    //seoErrorIgnoredTimestampPrecision,
+    //seoErrorIgnoredTimePrecision,
+    //seoErrorIgnoredDateTimePrecision,
+    //seoErrorIgnoredLeadFieldPrecision,
+    //seoErrorIgnoredFracSecondsPrecision,
+    seoErrorIgnoredArbitraryCheckConstraint
+    //seoErrorIgnoredAssertionDefinition
+    ];
   end;
 end;
 
@@ -491,8 +549,9 @@ function DBAccessModeToLockReason(Am: TMDBAccessMode): TRWWLockReason;
 begin
   case Am of
     amReadShared: result := lrSharedRead;
+    amReadRWShare: result := lrSharedWrite;
+    amWriteRWShare: result := lrSharedWrite;
     amWriteExclusive: result := lrExclusiveWrite;
-    amReadWriteShared: result := lrSharedWrite;
   else
     Assert(false);
     result := lrExclusiveWrite;

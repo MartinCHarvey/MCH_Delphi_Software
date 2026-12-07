@@ -26,7 +26,8 @@ IN THE SOFTWARE.
 
 interface
 
-uses CommonNodes, SysUtils, Trackables;
+uses CommonNodes, SysUtils, Trackables, SQL92Data, MemDB2Misc, MemDB2,
+  MemDB2SQLAPI;
 
 { N.B All this written with "bare minimum necessary" at the moment.
   I don't yet know how the various subsystems / structures will pan out,
@@ -43,8 +44,6 @@ uses CommonNodes, SysUtils, Trackables;
 
 const
   NodeTypeSQL = 5;
-
-type
 
 {
   TODO - Undefined in type enumerations.
@@ -92,6 +91,8 @@ should be rejected:
   //descendants apart (ExprType, StructuralType, then LitType, PredicateType
   //etc. further down), so a node's class can be found by following the
   //type fields down from here.
+
+type
   TSQLSynNodeType = (
     sntNode,              //TSQLSynNode itself. Should not occur.
     sntList,              //TSqlSynList
@@ -100,6 +101,9 @@ should be rejected:
     sntType,              //TSQLSynType
     sntStructural         //TSQLSynStructural
   );
+
+  TSqlSynTopLevel = class;
+  TSqlSynList = class;
 
   TSQLSynNode = class(TCommonNode)
   private
@@ -113,6 +117,15 @@ should be rejected:
     procedure CloneChildren(Src: TSqlSynNode);
     procedure CopyClassProperties(Src: TSqlSynNode);
   public
+    //Absolute top level node.
+    function Top: TSqlSynTopLevel;
+    //Go up tree of expressions until one is the top level expr.
+    function ExprTop: TSqlSYnNode;
+    //If I am an item in a list, find the parent of that list object.
+    procedure LParent(out List: TSqlSynList; out LParent: TSqlSynNode);
+
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; virtual;
+
     function AsText: string; override;
     constructor Create; virtual;
     constructor CreateWithTracker(Tracker: TTracker); virtual;
@@ -160,16 +173,9 @@ should be rejected:
   //Rely on tracking and assertions to make sure this is not misused.
   TSqlSynList = class(TSqlSynNode)
   public
+    procedure MergeEvalResult(Ctxt: TSqlEvalContext; var Res: TSqlVal; CRes: TSqlVal); virtual;
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
     function TreeAsText: string; override;
-  end;
-
-  ESQLSynException = class(Exception)
-  private
-    FN1, FN2: TSQLSynNode;
-  public
-    constructor CreateCtxt(const S:string; N1, N2: TSQLSynNode);
-    property N1: TSQLSynNode read FN1;
-    property N2: TSQLSynNode read FN2;
   end;
 
   //These not strictly done by type, i.e.
@@ -460,7 +466,29 @@ should be rejected:
   TSqlSynCreateOrDeclTable = class;
 
   TSqlSynTopLevel = class(TSQLSynStructural)
+  protected
+    //Transaction and autocommit behaviour.
+    //Module and external function calls may faff with these later.
+    FTransaction, FAutoTransaction: TMemDBTransaction;
+    FAutoRWRead: boolean;
+    FAutoExclusive: boolean;
+    FIso: TMDBIsolationLevel;
+    FTMAPI: TMemAPISQL;
+
+    procedure PostTxionStart;
+    procedure ManualCommitTxion;
+    procedure ManualRollbackTxion;
+    procedure ManualStartTxion(Read: boolean; Exclusive: boolean; Iso: TMDBIsolationLevel);
+    function StartTxionInternal(Read: boolean; Exclusive: boolean; Iso: TMDBIsolationLevel): TMemDBTransaction;
+    procedure AutoStartTxion;
+    procedure AutoCommitTxion;
+    procedure AutoTxionStatement(Node: TSqlSynNode;
+      out NeedsTxion: boolean;
+      out CanAutoCommit: boolean);
   public
+    constructor Create; override;
+    constructor CreateWithTracker(Tracker: TTracker); override;
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
     function TreeAsText: string; override;
   end;
 
@@ -1327,6 +1355,7 @@ should be rejected:
   TSqlSynMiscStatementType = (
     smstGrant,
     smstRevoke,
+    smstStartTransaction,
     smstSetTransaction,
     smstSetConstraintsMode,
     smstCommit,
@@ -1707,9 +1736,16 @@ should be rejected:
   private
     FModeList: TSqlSynList;
   public
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
     function TreeAsText: string; override;
   published
     property ModeList: TSqlSynList read FModeList write FModeList;
+  end;
+
+  TSqlSynStartTransactionStatement = class(TSqlSynSetTransactionStatement)
+  public
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
+    function TreeAsText: string; override;
   end;
 
   TTransactionModeType = (
@@ -1726,8 +1762,10 @@ should be rejected:
     tivSerializable);
 
   TTransactionRWVal = (
-    trwReadOnly,
-    trwReadWrite
+    trwReadOnlyShared,
+    trwReadOnlyExclusive,
+    trwReadWriteShared,
+    trwReadWriteExclusive
   );
 
   TTransactionMode = class(TSqlSynStructural)
@@ -1829,7 +1867,7 @@ should be rejected:
 implementation
 
 uses
-  DLList, TypInfo;
+  DLList, TypInfo, MemDB2Api;
 
 const
   S_INSERTING_NIL_CHILD = 'Trying to insert a NIL node into tree structure.';
@@ -1841,6 +1879,13 @@ const
   S_RTTI_COPY_UNKNOWN_PROPTYPE = 'Unknown property type.';
   S_RTTI_COPY_UNDEFINED_PROPTYPE = 'Undefined property type.';
   S_RTTI_CANNOT_COPY_READONLY_PROPERTY = 'Property is readonly, cannot copy it.';
+  S_EVAL_NOT_IMPL = 'Eval not defined for this node: ';
+  S_NO_PARENT = 'Unparented node: ';
+  S_NO_RESULT_MERGE_DEFINED = 'No default merge for list results.';
+  S_TRANSACTION_ALREADY = 'Cannot start transaction: Already in one! ';
+  S_TRANSACTION_SET_ALREADY = 'Cannot set transaction mode(s), in a transaction at the moment';
+  S_TOP_LEVEL_UNKNOWN = 'Unknown top level object.';
+  S_BAD_TRANSACTION_MODES = 'Bad transaction modes.';
 
 function SymbolNameToString(const SymName: TSymbolName): string;
 begin
@@ -1952,6 +1997,42 @@ begin
 end;
 
 { TSQLSynNode }
+
+function TSqlSynNode.Top: TSqlSynTopLevel;
+var
+  N: TSqlSynNode;
+begin
+  N := self;
+  while Assigned(N) and Assigned(N.FContainerNode) do
+    N := N.FContainerNode as TSqlSynNode;
+  result := N as TSqlSynTopLevel;
+end;
+
+function TSqlSynNode.ExprTop: TSqlSYnNode;
+begin
+  if self is TSqlSynExpr then
+  begin
+    result := self;
+    while result is TSqlSynExpr do
+      result := result.FContainerNode as TSqlSynNode;
+  end
+  else
+    result := nil;
+end;
+
+procedure TSqlSynNode.LParent(out List: TSqlSynList; out LParent: TSqlSynNode);
+begin
+  if FContainerNode is TSqlSynList then
+  begin
+    List := FContainerNode as TSqlSynList;
+    LParent := (FContainerNode as TSqlSynNode).FContainerNode as TSqlSynNode;
+  end;
+end;
+
+function TSqlSynNode.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+begin
+  raise ESQLSynException.CreateCtxt(S_EVAL_NOT_IMPL + self.ClassName, self, nil);
+end;
 
 function TSqlSynNode.Clone: TSQLSynNode;
 begin
@@ -2329,6 +2410,8 @@ end;
 
 procedure TSQLSynNode.ValidateSelf;
 begin
+  if Assigned(FContainerNode) = (self is TSqlSynTopLevel) then
+    raise ESQLSynException.CreateCtxt(S_NO_PARENT + ClassName, self, nil);
 end;
 
 function TSQLSynNode.AsText: string;
@@ -2395,18 +2478,30 @@ end;
 
 { TSqlSynList }
 
+procedure TSqlSynList.MergeEvalResult(Ctxt: TSqlEvalContext; var Res: TSqlVal; CRes: TSqlVal);
+begin
+  if Assigned(CRes) then
+    raise ESQLSynException.CreateCtxt(S_NO_RESULT_MERGE_DEFINED + ClassName, self, nil);
+end;
+
+function TSqlSynList.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+var
+  C: TSqlSynNode;
+  R: TSqlVal;
+begin
+  C := FirstChild;
+  result := nil;
+  while Assigned(C) do
+  begin
+    R := C.Eval(Ctxt);
+    MergeEvalResult(Ctxt, result, R);
+    C := C.NextSibling;
+  end;
+end;
+
 function TSqlSynList.TreeAsText: string;
 begin
   result := ChildrenSql(Self, ', ');
-end;
-
-{ ESQLSynException }
-
-constructor ESQLSynException.CreateCtxt(const S:string; N1, N2: TSQLSynNode);
-begin
-  inherited Create(S);
-  FN1 := N1;
-  FN2 := N2;
 end;
 
 { TSQLSynExpr }
@@ -2530,6 +2625,168 @@ end;
 
 { TSqlSynTopLevel }
 
+procedure TSqlSynTopLevel.ManualStartTxion(Read: boolean; Exclusive: boolean; Iso: TMDBIsolationLevel);
+begin
+  if Assigned(FTransaction) or Assigned(FAutoTransaction) then
+    raise ESQLSynException.CreateCtxt(S_TRANSACTION_ALREADY, self, nil);
+  FTransaction := StartTxionInternal(Read, Exclusive, Iso);
+end;
+
+function TSqlSynTopLevel.StartTxionInternal(Read: boolean; Exclusive: boolean; Iso: TMDBIsolationLevel): TMemDBTransaction;
+var
+  Mode: TMDBAccessMode;
+  Sync: TMDBSyncMode;
+begin
+  Sync := amLazyWrite;
+  if FAutoRWRead then
+  begin
+    if FAutoExclusive then
+      Mode := amReadShared
+    else
+      Mode := amReadRWShare;
+  end
+  else
+  begin
+    if FAutoExclusive then
+      Mode := amWriteExclusive
+    else
+      Mode := amWriteRWShare;
+  end;
+  FAutoTransaction := (FTMAPI.AssociatedSession as TMemDBSession)
+    .StartTransaction(Mode, Sync, Iso);
+  PostTxionStart;
+end;
+
+
+procedure TSqlSynTopLevel.AutoStartTxion;
+begin
+  if not (Assigned(FTransaction) or Assigned(FAutoTransaction)) then
+  begin
+    FAutoTransaction := StartTxionInternal(FAutoRWRead, FAutoExclusive, FIso);
+  end;
+end;
+
+procedure TSqlSynTopLevel.ManualCommitTxion;
+var
+  Tr: TMemDbTransaction;
+begin
+  if Assigned(FAutoTransaction) or Assigned(FTransaction) then
+  begin
+    Assert(not (Assigned(FAutoTransaction) and Assigned(FTransaction)));
+    if Assigned(FAutoTransaction) then
+      Tr := FAutoTransaction
+    else
+      Tr := FTransaction;
+    try
+      Tr.CommitAndFree;
+      FAutoTransaction := nil;
+      FTransaction := nil;
+    except
+      Tr.RollbackAndFree;
+      FAutoTransaction := nil;
+      FTransaction := nil;
+      raise;
+    end;
+  end;
+end;
+
+procedure TSqlSynTopLevel.ManualRollbackTxion;
+var
+  Tr: TMemDbTransaction;
+begin
+  if Assigned(FAutoTransaction) or Assigned(FTransaction) then
+  begin
+    Assert(not (Assigned(FAutoTransaction) and Assigned(FTransaction)));
+    if Assigned(FAutoTransaction) then
+      Tr := FAutoTransaction
+    else
+      Tr := FTransaction;
+    Tr.RollbackAndFree;
+    FAutoTransaction := nil;
+    FTransaction := nil;
+  end;
+end;
+
+procedure TSqlSynTopLevel.AutoCommitTxion;
+begin
+  if Assigned(FAutoTransaction) then
+  begin
+    try
+      FAutoTransaction.CommitAndFree;
+      FAutoTransaction := nil;
+    except
+      FAutoTransaction.RollbackAndFree;
+      FAutoTransaction := nil;
+      raise;
+    end;
+  end;
+end;
+
+procedure TSqlSynTopLevel.PostTxionStart;
+begin
+  Assert(false);
+  //TODO
+end;
+
+procedure TSqlSynTopLevel.AutoTxionStatement(Node: TSqlSynNode;
+  out NeedsTxion: boolean;
+  out CanAutoCommit: boolean);
+begin
+  Assert(false);
+  //TODO
+end;
+
+constructor TSqlSynTopLevel.Create;
+begin
+  inherited;
+  FIso := ilReadRepeatable;
+end;
+
+constructor TSqlSynTopLevel.CreateWithTracker(Tracker: TTracker);
+begin
+  inherited;
+  FIso := ilReadRepeatable;
+end;
+
+function TSqlSynTopLevel.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+var
+  C, Ch: TSqlSynNode;
+  NeedsTxion, CanAutoCommit: boolean;
+  StRet: TSqlVal;
+begin
+  result := nil;
+  StRet := nil;
+  try
+    try
+      C := FirstChild;
+      if C is TSqlSynList then
+      begin
+        //Top level statements.
+        Ch := C.FirstChild;
+        while Assigned(Ch) do
+        begin
+          AutoTxionStatement(Ch, NeedsTxion, CanAutoCommit);
+          if NeedsTxion then
+            AutoStartTxion;
+          StRet := Ch.Eval(Ctxt);
+          if CanAutoCommit then
+            AutoCommitTxion;
+          Ch := Ch.NextSibling;
+        end;
+      end
+      else if C is TSQLSynModule then
+      begin { nop } end
+      else
+        raise ESQLSynException.CreateCtxt(S_TOP_LEVEL_UNKNOWN, self, nil);
+    finally
+      StRet.Free;
+    end;
+  except
+    result.Free;
+    raise;
+  end;
+end;
+
 function TSqlSynTopLevel.TreeAsText: string;
 var
   Child, Stmt: TSqlSynNode;
@@ -2559,14 +2816,16 @@ function TSQLSynModule.TreeAsText: string;
 var
   S: string;
 begin
+  //Header on its own line, then each declaration and procedure,
+  //separated by blank lines.
   result := 'MODULE' + OptSql(' ', Name) + OptSql(' LANGUAGE ', Language)
-    + OptSql(' ', AuthClause);
-  S := ChildrenSql(TempTables, ' ');
+    + OptSql(' ', AuthClause) + sLineBreak;
+  S := ChildrenSql(TempTables, sLineBreak + sLineBreak);
   if S <> '' then
-    result := result + ' ' + S;
-  S := ChildrenSql(Contents, ' ');
+    result := result + sLineBreak + S + sLineBreak;
+  S := ChildrenSql(Contents, sLineBreak + sLineBreak);
   if S <> '' then
-    result := result + ' ' + S;
+    result := result + sLineBreak + S + sLineBreak;
 end;
 
 { TSqlSynModuleAuth }
@@ -3196,8 +3455,8 @@ begin
   if not Assigned(Statement) then
     result := ''
   else
-    result := 'PROCEDURE ' + NodeSql(Name) + ' (' + NodeSql(ParamDecls) + '); '
-      + Statement.TreeAsText + ';';
+    result := 'PROCEDURE ' + NodeSql(Name) + ' (' + NodeSql(ParamDecls) + ');'
+      + sLineBreak + '  ' + Statement.TreeAsText + ';';
 end;
 
 { TSqlSynParameterDecl }
@@ -3525,11 +3784,123 @@ begin
     + OptSql(' WHERE ', WhereClause);
 end;
 
+{ Misc Transaction related functions }
+
+procedure ParseTModes(T: TSqlSynTopLevel;
+                      Node: TSqlSynNode;
+                      var Read: boolean;
+                      var Exclusive: boolean;
+                      var Iso: TMDBIsolationLevel);
+var
+  M: TTransactionMode;
+  C: TSqlSynNode;
+begin
+  Read := T.FAutoRWRead;
+  Exclusive := T.FAutoExclusive;
+  Iso := T.FIso;
+  if Assigned(Node) then
+  begin
+    if Node is TSqlSYnList then
+    begin
+      C := Node.FirstChild;
+      while Assigned(C) do
+      begin
+        if C is TTransactionMode then
+        begin
+          M := C as TTransactionMode;
+          case M.ModeType of
+            tmtIsolation: begin
+              case M.IsoVal of
+                tivReadUncommited: Iso := ilReadComitted;
+                tivReadComitted: Iso := ilReadComitted;
+                tivReadRepeatable: Iso := ilReadRepeatable;
+                tivSnapshot: Iso := ilSnapshot;
+                tivSerializable: Iso := ilSerialisable;
+              else
+                raise ESQLSynException.CreateCtxt(S_BAD_TRANSACTION_MODES, Node, nil);
+              end;
+            end;
+            tmtAccessType: begin
+              case M.RWVal of
+                trwReadOnlyShared: begin
+                  Read := true;
+                  Exclusive := false;
+                end;
+                trwReadOnlyExclusive: begin
+                  Read := true;
+                  Exclusive := true;
+                end;
+                trwReadWriteShared: begin
+                  Read := false;
+                  Exclusive := false;
+                end;
+                trwReadWriteExclusive: begin
+                  Read := false;
+                  Exclusive := true;
+                end;
+              else
+                raise ESQLSynException.CreateCtxt(S_BAD_TRANSACTION_MODES, Node, nil);
+              end;
+            end;
+            tmtDiagnosticSize: begin
+              { Nop - ignore }
+            end;
+          else
+            raise ESQLSynException.CreateCtxt(S_BAD_TRANSACTION_MODES, Node, nil);
+          end;
+        end
+        else
+          raise ESQLSynException.CreateCtxt(S_BAD_TRANSACTION_MODES, Node, nil);
+        C := C.NextSibling;
+      end;
+    end
+    else
+      raise ESQLSynException.CreateCtxt(S_BAD_TRANSACTION_MODES, Node, nil);
+  end;
+end;
+
 { TSqlSynSetTransactionStatement }
+
+function TSqlSynSetTransactionStatement.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+var
+  Read: boolean;
+  Exclusive: boolean;
+  Iso: TMDBIsolationLevel;
+  T: TSqlSynTopLevel;
+begin
+  T := Top;
+  ParseTModes(T, FirstChild, Read, Exclusive, Iso);
+  if Assigned(T.FTransaction) or Assigned(T.FAutoTransaction) then
+    raise ESQLSynException.CreateCtxt(S_TRANSACTION_SET_ALREADY, self, nil);
+  T.FAutoRWRead := Read;
+  T.FAutoExclusive := Exclusive;
+  T.FIso := Iso;
+end;
 
 function TSqlSynSetTransactionStatement.TreeAsText: string;
 begin
   result := 'SET TRANSACTION ' + NodeSql(ModeList);
+end;
+
+{ TSqlSynStartTransactionStatement }
+
+function TSqlSynStartTransactionStatement.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+var
+  Read: boolean;
+  Exclusive: boolean;
+  Iso: TMDBIsolationLevel;
+  T: TSqlSynTopLevel;
+begin
+  T := Top;
+  ParseTModes(T, FirstChild, Read, Exclusive, Iso);
+  T.ManualStartTxion(Read, Exclusive, Iso);
+end;
+
+function TSqlSynStartTransactionStatement.TreeAsText: string;
+begin
+  result := 'START TRANSACTION';
+  if Assigned(ModeList) then
+    result := result + ' ' + NodeSql(ModeList);
 end;
 
 { TTransactionMode }
@@ -3549,10 +3920,12 @@ begin
       end;
     end;
     tmtAccessType:
-      if RWVal = trwReadOnly then
-        result := 'READ ONLY'
-      else
-        result := 'READ WRITE';
+      case RWVal of
+        trwReadOnlyShared: result := 'READ ONLY';
+        trwReadOnlyExclusive: result := 'READ ONLY EXCLUSIVE';
+        trwReadWriteShared: result := 'READ WRITE';
+        trwReadWriteExclusive: result := 'READ WRITE EXCLUSIVE';
+      end;
     tmtDiagnosticSize:
       result := 'DIAGNOSTICS SIZE ' + ValueSpecSql(DiagSize);
   else

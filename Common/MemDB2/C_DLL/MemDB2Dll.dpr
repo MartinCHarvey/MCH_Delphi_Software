@@ -84,7 +84,17 @@ uses
   PComp in '..\..\PComp\PComp.pas',
   MemDB2ObjectCaches in '..\MemDB2ObjectCaches.pas',
   LockedSList in '..\..\LockedSList\LockedSList.pas',
-  LSLCache in '..\..\LockedSList\LSLCache.pas';
+  LSLCache in '..\..\LockedSList\LSLCache.pas',
+  MemDB2SQLApi in '..\MemDB2SQLApi.pas',
+  CommonNodes in '..\..\HTMLParser\CommonNodes.pas',
+  SQL92Data in '..\SQL92Grammar\SQL92Data.pas',
+  SQL92Grammar_lexer in '..\SQL92Grammar\SQL92Grammar_lexer.pas',
+  SQL92Grammar_parser in '..\SQL92Grammar\SQL92Grammar_parser.pas',
+  SQL92Grammar_parser_debug in '..\SQL92Grammar\SQL92Grammar_parser_debug.pas',
+  SQL92Nodes in '..\SQL92Grammar\SQL92Nodes.pas',
+  YYSType_incl in '..\SQL92Grammar\YYSType_incl.pas',
+  lexlib_oo in '..\..\..\..\github\tply41a\tply41a\lib_oo\lexlib_oo.pas',
+  yacclib_oo in '..\..\..\..\github\tply41a\tply41a\lib_oo\yacclib_oo.pas';
 
 {$R *.res}
 
