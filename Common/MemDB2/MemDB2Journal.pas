@@ -805,7 +805,7 @@ begin
     Action.ActionObj := T;
     FActionsPendingQueue.AddTailObj(Action);
     AddActionBufferCount(Action);
-    Assert(T.Mode in [amWriteExclusive, amReadWriteShared]); //No read-only transactions here plz!
+    Assert(T.Mode in [amWriteExclusive, amWriteRWShare]); //No read-only transactions here plz!
     if T.Sync = amFlushBuffers then
     begin
       //Needs to happen rapidly.
@@ -1354,7 +1354,7 @@ begin
             for Idx := 0 to Pred(Transactions.Count) do
             begin
               Transaction := TMemDbTransaction(Transactions[idx]);
-              Assert(Transaction.Mode in [amWriteExclusive, amReadWriteShared]);
+              Assert(Transaction.Mode in [amWriteExclusive, amWriteRWShare]);
               DoFlush := DoFlush or (Transaction.Sync = amFlushBuffers);
               CopyTransactionStreamToOutput;
             end;

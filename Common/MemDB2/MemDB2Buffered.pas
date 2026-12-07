@@ -42,27 +42,45 @@ type
   TMemDBAPIInterfacedObject = class;
 
 {$IFDEF USE_TRACKABLES}
-  TMemDBAPI = class(TTrackable)
+  TMemDBBaseAPI = class(TTrackable)
 {$ELSE}
-  TMemDBAPI = class
+  TMemDBBaseAPI = class
 {$ENDIF}
   protected
     FApiOpts: TMemDBCompatOptions;
-
-    FAssociatedTransaction: TObject;
     FInterfacedObject: TMemDBAPIInterfacedObject;
+    function GetApiObject(ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBBaseAPI; virtual; abstract;
+  public
+    procedure SetCompatOptions(const Opts: TMemDBCompatOptions); virtual;
+  end;
+
+  TMemDBGlobalAPI = class(TMemDBBaseAPI)
+  protected
+    FAssociatedSession: TObject;
+  public
+    function GetApiObject(ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBBaseAPI; override;
+    destructor Destroy; override;
+    property AssociatedSession: TObject read FAssociatedSession;
+  end;
+
+  TMemDBTransactedAPI = class(TMemDBBaseAPI)
+  protected
+    FAssociatedTransaction: TObject;
     //Yes, you can attempt all write operations as write-shared...
     procedure CheckWriteTransaction;
     //These do not handle persistence of interfaced obj during the acquire.
     //Suggest you get an entity list, and hold on to it, until you have
     //the requested interface.
-    function GetApiObject(ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBAPI;
+    function GetApiObject(ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBBaseAPI; override;
   public
-    procedure SetCompatOptions(const Opts: TMemDBCompatOptions); virtual;
     destructor Destroy; override;
   end;
 
-  TAPIObjectRequest = function(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI of object;
+  //TODO - Put this in for compatibility.
+  //TMemDBAPI = TMemDBTransactedAPI deprecated;
+
+  TGlobalAPIObjectRequest = function(Session: TObject; ID: TMemDBAPIId): TMemDBGlobalAPI of object;
+  TTransactedAPIObjectRequest = function(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI of object;
 
 {$IFDEF USE_TRACKABLES}
   TMemDBAPIInterfacedObject = class(TTrackable)
@@ -73,7 +91,8 @@ type
     FParent: TObject;
     FAPIObjects: TList;
     FAPIListLock: TCriticalSection;
-    FAPIObjectRequest: TAPIObjectRequest;
+    FTransactedAPIObjectRequest: TTransactedAPIObjectRequest;
+    FGlobalAPIOBjectRequest: TGlobalAPIObjectRequest;
     //Locking might be needed if multiple reader threads
     //use state shared in the same API objects.
 
@@ -81,11 +100,14 @@ type
     FOnReleaseForApi: TNotifyEvent;
     procedure DoAddRefForApi;
     procedure DoReleaseForApi;
-    function DoAPIObjectRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;
+    function DoTransactedAPIObjectRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI;
+    function DoGlobalAPIObjectRequest(Session: TObject; ID: TMemDBAPIID): TMemDBGlobalAPI;
 
-    procedure PutAPIObjectLocal(API:TMemDBAPI);
+    procedure PutGlobalAPIObject(API: TMemDbGlobalAPI);
+    procedure PutTransactedAPIObject(API:TMemDBTransactedAPI);
   public
-    function GetAPIObject(Transaction: TObject; ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBAPI;
+    function GetTransactedAPIObject(Transaction: TObject; ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBTransactedAPI;
+    function GetGlobalAPIObject(Session: TObject; ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBGlobalAPI;
     constructor Create;
     destructor Destroy; override;
     property Parent: TObject read FParent;
@@ -192,7 +214,7 @@ type
     FFastTeardown: boolean;
   protected
     FMetadata: TMemDBEntityMetadata;
-    function HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;virtual;
+    function HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI; virtual;
     procedure HandleAddRefForAPI(Sender: TObject);
     procedure HandleReleaseForAPI(Sender: TObject);
     procedure MetadataDCPHandle(Sender: TObject; const Update:TReferenceUpdate);
@@ -443,7 +465,8 @@ type
                                     FieldDefs: TMemFieldDefs;
                                     FieldAbsIdxs: TFieldOffsets;
                                     IRoot: TMemDbIndex; //Specific, must be user index.
-                                    const DataRecs: TMemDbFieldDataRecs): TMemDbCursor;
+                                    const DataRecs: TMemDbFieldDataRecs;
+                                    _Near: boolean): TMemDbCursor;
 
     function UserDeleteRow(Cursor: TMemDbCursor; AutoInc: boolean): TMemDBCursor;
     function UserWriteRowData(Cursor:TMemDbCursor; FieldList: TMemStreamableList): TMemDBCursor;
@@ -646,7 +669,8 @@ type
 
     function DBFastTeardown(Ref1, Ref2: pointer):pointer;
 
-    function HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;virtual;
+    function HandleTransactedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI;virtual;
+    function HandleGlobalObjRequest(Session: TObject; ID: TMemDBAPIId): TMemDBGlobalAPI;virtual;
     procedure LookaheadHelper(Stream: TStream;
                              var ChangeType: TMemDBEntityChangeType;
                              var EntityName: string);
@@ -1210,31 +1234,47 @@ begin
   Rets[Pred(PCount)] := nil;
 end;
 
-{ TMemDBAPI }
+{ TMemDBBaseAPI }
 
-procedure TMemDBAPI.CheckWriteTransaction;
+procedure TMemDBBaseAPI.SetCompatOptions(const Opts: TMemDBCompatOptions);
 begin
-  if not
-    ((FAssociatedTransaction as TMemDBTransaction).Mode
-     in [amReadWriteShared, amWriteExclusive]) then
-    raise EMemDBAPIException.Create(S_API_TRANSACTION_IS_RO);
+  Self.FApiOpts := Opts;
 end;
 
-function TMemDBAPI.GetApiObject(ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBAPI;
+{ TMemDBGlobalAPI }
+
+function TMemDbGlobalAPI.GetApiObject(ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBBaseAPI;
 begin
-  result := FInterfacedObject.GetAPIObject(FAssociatedTransaction, ID, RaiseIfNoAPI);
+  result := FInterfacedObject.GetGlobalAPIObject(FAssociatedSession, ID, RaiseIfNoAPI);
 end;
 
-destructor TMemDBAPI.Destroy;
+destructor TMemDbGlobalAPI.Destroy;
 begin
   if Assigned(FInterfacedObject) then
-    FInterfacedObject.PutAPIObjectLocal(self);
+    FInterfacedObject.PutGlobalAPIObject(self);
   inherited;
 end;
 
-procedure TMemDBAPI.SetCompatOptions(const Opts: TMemDBCompatOptions);
+{ TMemDBTransactedAPI }
+
+procedure TMemDBTransactedAPI.CheckWriteTransaction;
 begin
-  Self.FApiOpts := Opts;
+  if not
+    ((FAssociatedTransaction as TMemDBTransaction).Mode
+     in [amWriteRWShare, amWriteExclusive]) then
+    raise EMemDBAPIException.Create(S_API_TRANSACTION_IS_RO);
+end;
+
+function TMemDBTransactedAPI.GetApiObject(ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBBaseAPI;
+begin
+  result := FInterfacedObject.GetTransactedAPIObject(FAssociatedTransaction, ID, RaiseIfNoAPI);
+end;
+
+destructor TMemDBTransactedAPI.Destroy;
+begin
+  if Assigned(FInterfacedObject) then
+    FInterfacedObject.PutTransactedAPIObject(self);
+  inherited;
 end;
 
 { TMemDBAPIInterfacedObject }
@@ -1266,30 +1306,46 @@ begin
     FOnReleaseForApi(self);
 end;
 
-function TMemDBAPIInterfacedObject.DoAPIObjectRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;
+function TMemDBAPIInterfacedObject.DoTransactedAPIObjectRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI;
 begin
-  if Assigned(FAPIObjectRequest) then
-    result := FApiObjectRequest(Transaction, ID)
+  if Assigned(FTransactedAPIObjectRequest) then
+    result := FTransactedAPIObjectRequest(Transaction, ID)
   else
     result := nil;
 end;
 
-function TMemDBAPIInterfacedObject.GetAPIObject(Transaction: TObject; ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBAPI;
+function TMemDbAPiInterfacedObject.DoGlobalAPIObjectRequest(Session: TObject; ID: TMemDBAPIID): TMemDBGlobalAPI;
+begin
+  if Assigned(FGlobalAPIObjectRequest) then
+    result := FGlobalAPIObjectRequest(Session, ID)
+  else
+    result := nil;
+end;
+
+function TMemDBAPIInterfacedObject.GetTransactedAPIObject(Transaction: TObject; ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBTransactedAPI;
 var
   DoAddRef: boolean;
 begin
   DoAddRef := false;
   FAPIListLock.Acquire;
   try
-    result := DoAPIObjectRequest(Transaction, ID);
+    result := DoTransactedAPIObjectRequest(Transaction, ID);
     if Assigned(result) then
     begin
       result.FAssociatedTransaction := Transaction;
       result.FInterfacedObject := self;
       DoAddRef := FAPIObjects.Count = 0;
       FAPIObjects.Add(result);
-      if Assigned(Transaction) then
-        (Transaction as TMemDbTransaction).RegisterCreatedApi(result);
+      try
+        if Assigned(Transaction) then
+          (Transaction as TMemDbTransaction).RegisterCreatedApi(result);
+      except
+        FAPIObjects.Remove(result);
+        result.FAssociatedTransaction := nil;
+        result.FInterfacedObject := nil;
+        result.Free;
+        raise;
+      end;
     end
     else
     begin
@@ -1304,7 +1360,45 @@ begin
     DoAddRefForApi;
 end;
 
-procedure TMemDBAPIInterfacedObject.PutAPIObjectLocal(API:TMemDBAPI);
+function TMemDBAPIInterfacedObject.GetGlobalAPIObject(Session: TObject; ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBGlobalAPI;
+var
+  DoAddRef: boolean;
+begin
+  DoAddRef := false;
+  FAPIListLock.Acquire;
+  try
+    result := DoGlobalAPIObjectRequest(Session, ID);
+    if Assigned(result) then
+    begin
+      result.FAssociatedSession := Session;
+      result.FInterfacedObject := self;
+      DoAddRef := FAPIObjects.Count = 0;
+      FAPIObjects.Add(result);
+      try
+        if Assigned(Session) then
+          (Session as TMemDBSession).RegisterCreatedApi(result);
+      except
+        FAPIObjects.Remove(result);
+        result.FAssociatedSession := nil;
+        result.FInterfacedObject := nil;
+        result.Free;
+        raise;
+      end;
+    end
+    else
+    begin
+      if RaiseIfNoAPI then
+        raise EMemDBAPIException.Create(S_API_NO_SUCH_API_OBJECT);
+    end;
+  finally
+    FAPIListLock.Release;
+  end;
+  //This window is OK if other references exist on interfaced, which they should.
+  if DoAddRef then
+    DoAddRefForApi;
+end;
+
+procedure TMemDBAPIInterfacedObject.PutTransactedAPIObject(API:TMemDBTransactedAPI);
 var
   Idx: integer;
   DoRelease: boolean;
@@ -1318,6 +1412,28 @@ begin
     FAPIObjects.Delete(Idx);
     if Assigned(API.FAssociatedTransaction) then
       (API.FAssociatedTransaction as TMemDBTransaction).DeregisterCreatedApi(API);
+    DoRelease := FAPIObjects.Count = 0;
+  finally
+    FAPIListLock.Release;
+  end;
+  if DoRelease then
+    DoReleaseForApi;
+end;
+
+procedure TMemDBAPIInterfacedObject.PutGlobalAPIObject(API: TMemDbGlobalAPI);
+var
+  Idx: integer;
+  DoRelease: boolean;
+begin
+  FAPIListLock.Acquire;
+  try
+    Assert(Assigned(API));
+    Assert(API.FInterfacedObject = self);
+    Idx := FAPIObjects.IndexOf(API);
+    Assert(Idx >= 0);
+    FAPIObjects.Delete(Idx);
+    if Assigned(API.FAssociatedSession) then
+      (API.FAssociatedSession as TMemDBSession).DeregisterCreatedAPI(API);
     DoRelease := FAPIObjects.Count = 0;
   finally
     FAPIListLock.Release;
@@ -1386,7 +1502,8 @@ constructor TMemDBEntity.Create;
 begin
   inherited;
   FInterfaced := TMemDBAPIInterfacedObject.Create;
-  FInterfaced.FAPIObjectRequest := HandleInterfacedObjRequest;
+  FInterfaced.FTransactedAPIObjectRequest := HandleInterfacedObjRequest;
+  FInterfaced.FGlobalAPIOBjectRequest := nil; //No non-transacted interfaces here.
   FInterfaced.FOnAddRefForApI := HandleAddRefForAPI;
   FInterfaced.FOnReleaseForAPI := HandleReleaseForAPI;
   FInterfaced.FParent := Self;
@@ -1410,7 +1527,7 @@ begin
   inherited;
 end;
 
-function TMemDBEntity.HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;
+function TMemDBEntity.HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI;
 begin
   result := nil;
 end;
@@ -4179,7 +4296,8 @@ function TTidLocal.UserFindRowByIndexRoot(IndexDef: TMemIndexDef;
                                 FieldDefs: TMemFieldDefs;
                                 FieldAbsIdxs: TFieldOffsets;
                                 IRoot: TMemDbIndex;
-                                const DataRecs: TMemDbFieldDataRecs): TMemDbCursor;
+                                const DataRecs: TMemDbFieldDataRecs;
+                                _Near: boolean): TMemDbCursor;
 var
   i: integer;
   SV: TMemDBIndexSearchVal;
@@ -4214,7 +4332,10 @@ begin
   result := nil;
   try
     SV.FFieldSearchVals := CopyDataRecs(DataRecs);
-    ILeaf := IRoot.Find(abCurrent, SV);
+    if _Near then
+      ILeaf := IRoot.FindNear(abCurrent, SV)
+    else
+      ILeaf := IRoot.Find(abCurrent, SV);
     if Assigned(ILeaf) then
     begin
       Row := ILeaf.Row as TMemDBRow;
@@ -4243,7 +4364,7 @@ begin
           raise EMemDbInternalException.Create(S_ROW_DELETED_NAV_0); //This should have been caught earlier.
         RowFields := S as TMemStreamableList;
 
-        if not SearchValFieldsSame(DataRecs, RowFields, FieldAbsIdxs) then
+        if not (_Near or SearchValFieldsSame(DataRecs, RowFields, FieldAbsIdxs)) then
           raise EMemDBInternalException.Create(S_FIELDS_DONT_MATCH_IN_SEARCH);
 {$ENDIF}
         result := Cursor;
@@ -4271,7 +4392,7 @@ begin
             if NotAssignedOrSentinel(S) then
               raise EMemDbInternalException.Create(S_ROW_DELETED_NAV_1); //This should have been caught earlier.
             RowFields := S as TMemStreamableList;
-            if SearchValFieldsSame(DataRecs, RowFields, FieldAbsIdxs) then
+            if _Near or SearchValFieldsSame(DataRecs, RowFields, FieldAbsIdxs) then
             begin
               result := NewCursor;
               NewCursor := nil;
@@ -8283,7 +8404,8 @@ constructor TMemDBDatabasePersistent.Create;
 begin
   inherited;
   FInterfaced := TMemDBAPIInterfacedObject.Create;
-  FInterfaced.FAPIObjectRequest := HandleInterfacedObjRequest;
+  FInterfaced.FTransactedAPIObjectRequest := HandleTransactedObjRequest;
+  FInterfaced.FGlobalAPIOBjectRequest := HandleGlobalObjRequest;
   //Don't hook AddRef / Release here, database always here until freed.
   FInterfaced.FParent := self;
   FEntityLock := TCriticalSection.Create;
@@ -8480,13 +8602,18 @@ begin
     end;
 end;
 
-function TMemDBDatabasePersistent.HandleInterfacedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBAPI;
+function TMemDBDatabasePersistent.HandleTransactedObjRequest(Transaction: TObject; ID: TMemDBAPIId): TMemDBTransactedAPI;
 begin
   case ID of
     APIInternalCommitRollback: result := TMemAPIDatabaseInternal.Create;
   else
     result := nil;
   end;
+end;
+
+function TMemDBDatabasePersistent.HandleGlobalObjRequest(Session: TObject; ID: TMemDBAPIId): TMemDBGlobalAPI;
+begin
+  result := nil;
 end;
 
 function TMemDBDatabasePersistent.HandleAPITableRename(const Tid: TTransactionId; Ctxt: TTXLocalContext;  OldName, NewName: string): boolean;

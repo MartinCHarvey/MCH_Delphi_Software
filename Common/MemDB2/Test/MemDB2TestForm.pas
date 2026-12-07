@@ -230,8 +230,8 @@ var
   HardClose: boolean;
 
 begin
-  if (RMode <> amReadWriteShared) or (WMode <> amReadWriteShared) then
-    LogSkip('Need both modes to be amReadWriteShared. Done nothing.')
+  if (RMode <> amReadRWShare) or (WMode <> amWriteRWShare) then
+    LogSkip('Need both modes to be RWShare. Done nothing.')
   else
   begin
     RModeCombo.Enabled := false;
@@ -1025,7 +1025,7 @@ begin
   while (NT < ET) and not Terminated do
   begin
     //FlushBuffers to write lots of files, past the pending checkpoint.
-    TR := FSession.StartTransaction(amReadWriteShared, amFlushBuffers, ilReadRepeatable);
+    TR := FSession.StartTransaction(amWriteRWShare, amFlushBuffers, ilReadRepeatable);
     try
       DBAPI := Tr.GetAPI;
       try
@@ -1290,7 +1290,7 @@ begin
   try
     if FFormatChange then
     begin
-      T := FSession.StartTransaction(amReadWriteShared);
+      T := FSession.StartTransaction(amWriteRWShare);
       try
         DBAPI := T.GetAPI;
         try
@@ -1315,7 +1315,7 @@ begin
     begin
       FEvent.WaitFor(INFINITE);
       Sleep(500); //Long enough for other thread to start modifying.
-      T := FSession.StartTransaction(amReadWriteShared);
+      T := FSession.StartTransaction(amWriteRWShare);
       try
         DBAPI := T.GetAPI;
         try
@@ -1359,7 +1359,7 @@ procedure TMainForm.ConcurrencyBtnClick(Sender: TObject);
     Meta: TMemAPITableMetadata;
   begin
     BasicTestBtnClick(Sender);
-    T := FSession.StartTransaction(amReadWriteShared);
+    T := FSession.StartTransaction(amWriteRWShare);
     try
       DBAPI := T.GetAPI;
       try
@@ -1404,8 +1404,8 @@ procedure TMainForm.ConcurrencyBtnClick(Sender: TObject);
 
     //Check conflict with edit/delete at repeatable read iso,
     //caught early, not later on at txion commit time.
-    T1 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilReadRepeatable);
-    T2 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilReadRepeatable);
+    T1 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilReadRepeatable);
+    T2 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilReadRepeatable);
     try
       try
         try
@@ -1502,8 +1502,8 @@ procedure TMainForm.ConcurrencyBtnClick(Sender: TObject);
 
     //Check conflict with edit/edit at repeatable read iso,
     //caught early, not later on at txion commit time.
-    T1 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilReadRepeatable);
-    T2 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilReadRepeatable);
+    T1 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilReadRepeatable);
+    T2 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilReadRepeatable);
     try
       try
         try
@@ -1600,8 +1600,8 @@ procedure TMainForm.ConcurrencyBtnClick(Sender: TObject);
     //Reminder, table contains only odd numbered rows.
 
     //Check conflict occurs even at lowest serialization level.
-    T1 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilReadComitted);
-    T2 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilReadComitted);
+    T1 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilReadComitted);
+    T2 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilReadComitted);
     try
       try
         try
@@ -1679,8 +1679,8 @@ procedure TMainForm.ConcurrencyBtnClick(Sender: TObject);
     //Reminder, table contains only odd numbered rows.
 
     //Check serialisable reads atomic
-    T1 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilReadComitted);
-    T2 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilSerialisable);
+    T1 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilReadComitted);
+    T2 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilSerialisable);
     try
       try
         try
@@ -1759,8 +1759,8 @@ procedure TMainForm.ConcurrencyBtnClick(Sender: TObject);
     //Check conflict occurs at ilReadRepeatable and above.
     Dat2 := nil;
     DBAPI2 := nil;
-    T1 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilReadComitted);
-    T2 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilReadRepeatable);
+    T1 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilReadComitted);
+    T2 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilReadRepeatable);
     try
       try
         try
@@ -1841,8 +1841,8 @@ procedure TMainForm.ConcurrencyBtnClick(Sender: TObject);
     //Reminder, table contains only odd numbered rows.
 
     //Check serialisable reads atomic
-    T1 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilReadComitted);
-    T2 := FSession.StartTransaction(amReadWriteShared, amLazyWrite, ilSerialisable);
+    T1 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilReadComitted);
+    T2 := FSession.StartTransaction(amWriteRWShare, amLazyWrite, ilSerialisable);
     try
       try
         try
@@ -2207,9 +2207,9 @@ procedure TMainForm.TblModMultiClick(Sender: TObject);
 var
   Start, N, ElFast, ElSlow: double;
 begin
-  if (WMode <> amReadWriteShared) then
+  if (WMode <> amWriteRWShare) then
   begin
-    LogSkip('Need write mode to be amReadWriteShared. Done nothing.');
+    LogSkip('Need write mode to be RWShare. Done nothing.');
     exit;
   end;
   if (Iso >= ilSnapshot) then
@@ -4042,15 +4042,15 @@ begin
   RModeCombo.AddObject(Item);
 
   Item := TListBoxItem.Create(RModeCombo);
-  Item.Text := MDBAccessModeStrings[amReadWriteShared];
-  Item.Tag := Ord(amReadWriteShared);
+  Item.Text := MDBAccessModeStrings[amReadRWShare];
+  Item.Tag := Ord(amReadRWShare);
   RModeCombo.AddObject(Item);
 
   RModeCombo.ItemIndex := 0; //amReadShared.
 
   Item := TListBoxItem.Create(WModeCombo);
-  Item.Text := MDBAccessModeStrings[amReadWriteShared];
-  Item.Tag := Ord(amReadWriteShared);
+  Item.Text := MDBAccessModeStrings[amWriteRWShare];
+  Item.Tag := Ord(amWriteRWShare);
   WModeCombo.AddObject(Item);
 
   Item := TListBoxItem.Create(WModeCombo);
@@ -4554,6 +4554,17 @@ var
   DataRec: TMemDBFieldDataRec;
   Sum, Sum2: integer;
   FindRet: boolean;
+  //Find near tests.
+  Pass: boolean;
+  FirstFail: string;
+  Got, Lower, Upper, LastEven, Mid: integer;
+
+  procedure NearFail(const Msg: string);
+  begin
+    if Pass then
+      FirstFail := Msg;
+    Pass := false;
+  end;
 
 begin
   ClearUninitRec(DataRec);
@@ -4767,6 +4778,240 @@ begin
     begin
       Trans.RollbackAndFree;
       LogTimeIncr('Basic find 1 failed: ' + E.Message);
+      raise;
+    end;
+  end;
+
+  //Find near (inexact) tests, single field index.
+  //Delete the odd values, so that there are gaps between the keys.
+  Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
+  try
+    DBAPI := Trans.GetAPI;
+    try
+      TableData := DBAPI.GetAPIObjectFromEntity('TraversalTest', APITableData) as TMemAPITableData;
+      try
+        DataRec.FieldType := ftInteger;
+        i := 1;
+        while i <= LIMIT do
+        begin
+          DataRec.i32Val := i;
+          if not TableData.FindByIndex('IntIndex', DataRec) then
+            raise Exception.Create('Could not find value to delete: ' + IntToStr(i));
+          TableData.Delete;
+          Inc(i, 2);
+        end;
+      finally
+        TableData.Free;
+      end;
+    finally
+      DBAPI.Free;
+    end;
+    Trans.CommitAndFree;
+    LogTimeIncr('Find near setup (odd values deleted) OK');
+  except
+    on E: Exception do
+    begin
+      Trans.RollbackAndFree;
+      LogTimeIncr('Find near setup failed: ' + E.Message);
+      raise;
+    end;
+  end;
+
+  //Search near every value from below the first row to above the last.
+  //Even values are exact matches. Anything else must land on one of the
+  //two neighbouring rows, and one step Next from below must reach the
+  //upper neighbour.
+  LastEven := LIMIT - (LIMIT mod 2);
+  Pass := true;
+  FirstFail := '';
+  Trans := FSession.StartTransaction(RMode, amLazyWrite, ilSnapshot);
+  try
+    DBAPI := Trans.GetAPI;
+    try
+      TableData := DBAPI.GetAPIObjectFromEntity('TraversalTest', APITableData) as TMemAPITableData;
+      try
+        for i := -3 to LIMIT + 3 do
+        begin
+          if i < 0 then
+          begin
+            Lower := -1; //None.
+            Upper := 0;
+          end
+          else if i > LastEven then
+          begin
+            Lower := LastEven;
+            Upper := -1; //None.
+          end
+          else if Odd(i) then
+          begin
+            Lower := i - 1;
+            Upper := i + 1;
+          end
+          else
+          begin
+            Lower := i;
+            Upper := i;
+          end;
+          DataRec.FieldType := ftInteger;
+          DataRec.i32Val := i;
+          FindRet := TableData.FindNearByIndex('IntIndex', DataRec);
+          if FindRet <> TableData.RowSelected then
+            NearFail('Return value does not agree with row selection: ' + IntToStr(i))
+          else if not FindRet then
+            NearFail('Nothing found near: ' + IntToStr(i))
+          else
+          begin
+            TableData.ReadField('IntField', DataRec);
+            Got := DataRec.i32Val;
+            if (Got <> Lower) and (Got <> Upper) then
+              NearFail('Near ' + IntToStr(i) + ' found ' + IntToStr(Got))
+            else if (Got < i) and (Upper >= 0) then
+            begin
+              if not TableData.Locate(ptNext, 'IntIndex') then
+                NearFail('Next after near ' + IntToStr(i) + ' found nothing')
+              else
+              begin
+                TableData.ReadField('IntField', DataRec);
+                if DataRec.i32Val <> Upper then
+                  NearFail('Next after near ' + IntToStr(i) + ' found '
+                    + IntToStr(DataRec.i32Val));
+              end;
+            end;
+          end;
+        end;
+      finally
+        TableData.Free;
+      end;
+    finally
+      DBAPI.Free;
+    end;
+    Trans.CommitAndFree;
+    if Pass then
+      LogTimeIncr('Find near 1 (single field) OK')
+    else
+      LogFail('Find near 1 (single field) failed: ' + FirstFail);
+  except
+    on E: Exception do
+    begin
+      Trans.RollbackAndFree;
+      LogTimeIncr('Find near 1 (single field) failed: ' + E.Message);
+      raise;
+    end;
+  end;
+
+  //Rows deleted in this transaction cannot be pinned, so this also
+  //exercises the retry to the next visible row either side.
+  //Delete the six even values from Mid to Mid + 10, near the middle of the
+  //table; searches near them must land on Mid - 2 or Mid + 12.
+  Mid := (LIMIT div 4) * 2;
+  if (Mid - 2 >= 0) and (Mid + 12 <= LastEven) then
+  begin
+    Pass := true;
+    FirstFail := '';
+    Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
+    try
+      DBAPI := Trans.GetAPI;
+      try
+        TableData := DBAPI.GetAPIObjectFromEntity('TraversalTest', APITableData) as TMemAPITableData;
+        try
+          DataRec.FieldType := ftInteger;
+          i := Mid;
+          while i <= Mid + 10 do
+          begin
+            DataRec.i32Val := i;
+            if not TableData.FindByIndex('IntIndex', DataRec) then
+              raise Exception.Create('Could not find value to delete: ' + IntToStr(i));
+            TableData.Delete;
+            Inc(i, 2);
+          end;
+          for i := Mid - 1 to Mid + 11 do
+          begin
+            DataRec.FieldType := ftInteger;
+            DataRec.i32Val := i;
+            if not TableData.FindNearByIndex('IntIndex', DataRec) then
+              NearFail('Nothing found near (own deletes): ' + IntToStr(i))
+            else
+            begin
+              TableData.ReadField('IntField', DataRec);
+              Got := DataRec.i32Val;
+              if (Got <> Mid - 2) and (Got <> Mid + 12) then
+                NearFail('Near ' + IntToStr(i) + ' (own deletes) found ' + IntToStr(Got));
+            end;
+          end;
+        finally
+          TableData.Free;
+        end;
+      finally
+        DBAPI.Free;
+      end;
+      Trans.RollbackAndFree; //Deliberate: leave the rows in place.
+      if Pass then
+        LogTimeIncr('Find near 2 (own deletes) OK')
+      else
+        LogFail('Find near 2 (own deletes) failed: ' + FirstFail);
+    except
+      on E: Exception do
+      begin
+        Trans.RollbackAndFree;
+        LogTimeIncr('Find near 2 (own deletes) failed: ' + E.Message);
+        raise;
+      end;
+    end;
+  end
+  else
+    LogSkip('Find near 2 (own deletes): skipped, set LIMIT to 22 or more.');
+
+  //Empty table: nothing to be near.
+  Trans := FSession.StartTransaction(WMode, amLazyWrite, Iso);
+  try
+    DBAPI := Trans.GetAPI;
+    try
+      DBAPI.CreateTable('NearEmptyTest');
+      TableMeta := DBAPI.GetAPIObjectFromEntity('NearEmptyTest', APITableMetadata) as TMemAPITableMetadata;
+      try
+        TableMeta.CreateField('IntField', ftInteger);
+        TableMeta.CreateIndex('IntIndex', 'IntField', []);
+      finally
+        TableMeta.Free;
+      end
+    finally
+      DBAPI.Free;
+    end;
+    Trans.CommitAndFree;
+  except
+    on E: Exception do
+    begin
+      Trans.RollbackAndFree;
+      LogTimeIncr('Find near 3 (empty table) setup failed: ' + E.Message);
+      raise;
+    end;
+  end;
+  Trans := FSession.StartTransaction(RMode, amLazyWrite, Iso);
+  try
+    DBAPI := Trans.GetAPI;
+    try
+      TableData := DBAPI.GetAPIObjectFromEntity('NearEmptyTest', APITableData) as TMemAPITableData;
+      try
+        DataRec.FieldType := ftInteger;
+        DataRec.i32Val := 42;
+        FindRet := TableData.FindNearByIndex('IntIndex', DataRec);
+        Pass := not (FindRet or TableData.RowSelected);
+      finally
+        TableData.Free;
+      end;
+    finally
+      DBAPI.Free;
+    end;
+    Trans.CommitAndFree;
+    if Pass then
+      LogTimeIncr('Find near 3 (empty table) OK')
+    else
+      LogFail('Find near 3 (empty table) failed: found a row.');
+  except
+    on E: Exception do
+    begin
+      Trans.RollbackAndFree;
+      LogTimeIncr('Find near 3 (empty table) failed: ' + E.Message);
       raise;
     end;
   end;
@@ -5434,6 +5679,16 @@ var
   DataRecs: TMemDbFieldDataRecs;
   IndexedFields: TMDBFieldNames;
   Ret, Pass: boolean;
+  //Find near tests.
+  h, l, Got, PosLow, PosHigh, Below, Above: integer;
+  FirstFail: string;
+
+  procedure NearFail(const Msg: string);
+  begin
+    if Pass then
+      FirstFail := Msg;
+    Pass := false;
+  end;
 
 begin
   ClearUninitRec(Data);
@@ -5617,6 +5872,103 @@ begin
     begin
       Trans.RollbackAndFree;
       LogTimeIncr('MF Indexes, find failed.: ' + E.Message);
+      raise;
+    end;
+  end;
+  //Find near (inexact) on the multi field index.
+  //Rows are i = 1..LIMIT with (IntHi, IntLo) = (i div 10, i mod 10), so the
+  //index order is the order of i, and (h, l) with l in 0..9 is i = 10h + l.
+  //IntLo = -1 sorts between 10h - 1 and 10h, and IntLo = 10 between 10h + 9
+  //and 10h + 10: the "partial key" use, with a sentinel in the last field.
+  //Results must be one of the neighbouring rows that exist, and one step
+  //Next from below must reach the upper neighbour.
+  Pass := true;
+  FirstFail := '';
+  Trans := FSession.StartTransaction(RMode, amLazyWrite, Iso);
+  try
+    DBAPI := Trans.GetAPI;
+    try
+      TblData := DBAPI.GetAPIObjectFromEntity('Test table', APITableData) as TMemAPITableData;
+      try
+        SetLength(DataRecs, 2);
+        for h := -1 to (LIMIT div 10) + 1 do
+          for l := -1 to 10 do
+          begin
+            if l = -1 then
+            begin
+              PosLow := 10 * h - 1;
+              PosHigh := 10 * h;
+            end
+            else if l = 10 then
+            begin
+              PosLow := 10 * h + 9;
+              PosHigh := 10 * h + 10;
+            end
+            else
+            begin
+              PosLow := 10 * h + l;
+              PosHigh := PosLow;
+            end;
+            //Neighbours that exist (0 = none).
+            Below := PosLow;
+            if Below > LIMIT then
+              Below := LIMIT;
+            if Below < 1 then
+              Below := 0;
+            Above := PosHigh;
+            if Above < 1 then
+              Above := 1;
+            if Above > LIMIT then
+              Above := 0;
+
+            DataRecs[0].FieldType := ftInteger;
+            DataRecs[0].i32Val := h; //IntHi
+            DataRecs[1].FieldType := ftInteger;
+            DataRecs[1].i32Val := l; //IntLo
+            Ret := TblData.FindNearByMultiFieldIndex('IntComp', DataRecs);
+            if Ret <> TblData.RowSelected then
+              NearFail('Return value does not agree with row selection: ('
+                + IntToStr(h) + ', ' + IntToStr(l) + ')')
+            else if not Ret then
+              NearFail('Nothing found near (' + IntToStr(h) + ', ' + IntToStr(l) + ')')
+            else
+            begin
+              TblData.ReadField('U64', Data);
+              Got := Integer(Data.u64Val);
+              if ((Below = 0) or (Got <> Below)) and ((Above = 0) or (Got <> Above)) then
+                NearFail('Near (' + IntToStr(h) + ', ' + IntToStr(l) + ') found '
+                  + IntToStr(Got))
+              else if (Got <> Above) and (Above <> 0) then
+              begin
+                if not TblData.Locate(ptNext, 'IntComp') then
+                  NearFail('Next after near (' + IntToStr(h) + ', ' + IntToStr(l)
+                    + ') found nothing')
+                else
+                begin
+                  TblData.ReadField('U64', Data);
+                  if Integer(Data.u64Val) <> Above then
+                    NearFail('Next after near (' + IntToStr(h) + ', ' + IntToStr(l)
+                      + ') found ' + IntToStr(Integer(Data.u64Val)));
+                end;
+              end;
+            end;
+          end;
+      finally
+        TblData.Free;
+      end;
+    finally
+      DBAPI.Free;
+    end;
+    Trans.CommitAndFree;
+    if Pass then
+      LogTimeIncr('MF Indexes, find near OK.')
+    else
+      LogFail('MF Indexes, find near failed: ' + FirstFail);
+  except
+    on E:Exception do
+    begin
+      Trans.RollbackAndFree;
+      LogTimeIncr('MF Indexes, find near failed.: ' + E.Message);
       raise;
     end;
   end;
@@ -6114,7 +6466,7 @@ procedure TMainForm.ResetClick(Sender: TObject);
 var
   Trans: TMemDBTransaction;
   DBAPI: TMemAPIDatabase;
-  TestAPI: TMemDBAPI;
+  TestAPI: TMemDBTransactedAPI;
   Strings: TStringList;
   i: integer;
 begin

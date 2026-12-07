@@ -1,5 +1,29 @@
 unit SQLForm;
 
+{
+
+Copyright © 2026 Martin Harvey <martin_c_harvey@hotmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
+
+}
+
 interface
 
 uses
@@ -23,10 +47,19 @@ type
     DbgLabel: TLabel;
     Button1: TButton;
     SQLNullCompat: TButton;
+    SQLMemo: TMemo;
+    ExecSqlBtn: TButton;
+    ClearLogBtn: TButton;
+    ClearSQLBtn: TButton;
+    LoadBtn: TButton;
     procedure FormCreate(Sender: TObject);
     procedure FormShow(Sender: TObject);
     procedure FormHide(Sender: TObject);
     procedure SQLNullCompatClick(Sender: TObject);
+    procedure ClearLogBtnClick(Sender: TObject);
+    procedure ClearSQLBtnClick(Sender: TObject);
+    procedure ExecSqlBtnClick(Sender: TObject);
+    procedure LoadBtnClick(Sender: TObject);
   private
     { Private declarations }
     FDB: TMemDB;
@@ -60,7 +93,7 @@ implementation
 
 {$R *.fmx}
 
-uses MemDB2TestForm, MemDB2TestMisc;
+uses MemDB2TestForm, MemDB2TestMisc, MemDB2SQLApi, SQL92Data;
 
 type
   ESQLNullTest = class(Exception);
@@ -302,6 +335,30 @@ begin
   LogTimeIncr('Session running.');
 end;
 
+procedure TSQLFrm.LoadBtnClick(Sender: TObject);
+var
+  FS: TFileStream;
+  FileName: string;
+  OD: TOpenDialog;
+
+begin
+  OD := TOpenDialog.Create(self);
+  try
+    if OD.Execute then
+    begin
+      FileName := OD.FileName;
+      FS := TFileStream.Create(FileName, fmOpenRead);
+      try
+        SQLMemo.Lines.LoadFromStream(FS);
+      finally
+        FS.Free;
+      end;
+    end;
+  finally
+    OD.Free;
+  end;
+end;
+
 procedure TSqlFrm.LogTimeIncr(S: string);
 var
   N: TDateTime;
@@ -403,13 +460,23 @@ begin
   Application.ProcessMessages;
 end;
 
+procedure TSQLFrm.ClearLogBtnClick(Sender: TObject);
+begin
+  ResMemo.Lines.Clear;
+end;
+
+procedure TSQLFrm.ClearSQLBtnClick(Sender: TObject);
+begin
+  SQLMemo.Lines.Clear;
+end;
+
 procedure TSQLFrm.DropTestEntities;
 begin
   RunTx('Remove previous SQL NULL test entities', txOK,
     procedure(DB: TMemAPIDatabase)
     var
       Names: TStringList;
-      Obj: TMemDBAPI;
+      Obj: TMemDBTransactedAPI;
       i: integer;
     begin
       Names := DB.GetEntityNames;
@@ -439,6 +506,24 @@ begin
         Names.Free;
       end;
     end);
+end;
+
+procedure TSQLFrm.ExecSqlBtnClick(Sender: TObject);
+var
+  SQLAPI: TMemAPISQL;
+  OutLines: TStrings;
+  Result: TSqlVal;
+begin
+  OutLines := nil;
+  SQLAPI := FSession.GetSQLAPI;
+  try
+    Result := SQLAPI.ExecSQL(SQLMemo.Lines, OutLines, false);
+    Result.Release;
+    ResMemo.Lines.Assign(OutLines);
+  finally
+    OutLines.Free;
+    SQLAPI.Free;
+  end;
 end;
 
 { SQL NULL tests }

@@ -39,6 +39,12 @@
         <Cfg_1>true</Cfg_1>
         <Base>true</Base>
     </PropertyGroup>
+    <PropertyGroup Condition="('$(Platform)'=='Win64' and '$(Cfg_1)'=='true') or '$(Cfg_1_Win64)'!=''">
+        <Cfg_1_Win64>true</Cfg_1_Win64>
+        <CfgParent>Cfg_1</CfgParent>
+        <Cfg_1>true</Cfg_1>
+        <Base>true</Base>
+    </PropertyGroup>
     <PropertyGroup Condition="'$(Config)'=='Release' or '$(Cfg_2)'!=''">
         <Cfg_2>true</Cfg_2>
         <CfgParent>Base</CfgParent>
@@ -51,7 +57,10 @@
         <Base>true</Base>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Base)'!=''">
-        <DCC_Define>USE_WINDOWS_LOCKS;$(DCC_Define)</DCC_Define>
+        <VerInfo_Keys>CompanyName=;FileDescription=;FileVersion=1.0.0.0;InternalName=;LegalCopyright=;LegalTrademarks=;OriginalFilename=;ProductName=;ProductVersion=1.0.0.0;Comments=</VerInfo_Keys>
+        <VerInfo_Locale>2057</VerInfo_Locale>
+        <Manifest_File>None</Manifest_File>
+        <DCC_Define>USE_WINDOWS_LOCKS;OMIT_COCO;INCLYYSTYPE;$(DCC_Define)</DCC_Define>
         <GenDll>true</GenDll>
         <DCC_Namespace>System;Xml;Data;Datasnap;Web;Soap;$(DCC_Namespace)</DCC_Namespace>
         <DCC_DcuOutput>.\$(Platform)\$(Config)</DCC_DcuOutput>
@@ -89,6 +98,11 @@
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_1_Win32)'!=''">
         <DCC_RemoteDebug>false</DCC_RemoteDebug>
+    </PropertyGroup>
+    <PropertyGroup Condition="'$(Cfg_1_Win64)'!=''">
+        <VerInfo_IncludeVerInfo>true</VerInfo_IncludeVerInfo>
+        <VerInfo_Locale>1033</VerInfo_Locale>
+        <Manifest_File>None</Manifest_File>
     </PropertyGroup>
     <PropertyGroup Condition="'$(Cfg_2)'!=''">
         <DCC_MapFile>3</DCC_MapFile>
@@ -139,6 +153,16 @@
         <DCCReference Include="..\MemDB2ObjectCaches.pas"/>
         <DCCReference Include="..\..\LockedSList\LockedSList.pas"/>
         <DCCReference Include="..\..\LockedSList\LSLCache.pas"/>
+        <DCCReference Include="..\MemDB2SQLApi.pas"/>
+        <DCCReference Include="..\..\HTMLParser\CommonNodes.pas"/>
+        <DCCReference Include="..\SQL92Grammar\SQL92Data.pas"/>
+        <DCCReference Include="..\SQL92Grammar\SQL92Grammar_lexer.pas"/>
+        <DCCReference Include="..\SQL92Grammar\SQL92Grammar_parser.pas"/>
+        <DCCReference Include="..\SQL92Grammar\SQL92Grammar_parser_debug.pas"/>
+        <DCCReference Include="..\SQL92Grammar\SQL92Nodes.pas"/>
+        <DCCReference Include="..\SQL92Grammar\YYSType_incl.pas"/>
+        <DCCReference Include="..\..\..\..\github\tply41a\tply41a\lib_oo\lexlib_oo.pas"/>
+        <DCCReference Include="..\..\..\..\github\tply41a\tply41a\lib_oo\yacclib_oo.pas"/>
         <BuildConfiguration Include="Release">
             <Key>Cfg_2</Key>
             <CfgParent>Base</CfgParent>

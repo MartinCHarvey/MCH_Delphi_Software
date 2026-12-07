@@ -68,6 +68,7 @@ exports
   mdb_data_locate,
   mdb_data_find,
   mdb_data_find_edge,
+  mdb_data_find_near,
   mdb_data_row_selected,
   mdb_data_append,
   mdb_data_post,

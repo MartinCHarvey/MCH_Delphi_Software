@@ -33,15 +33,19 @@ uses
   YYSType_incl,
 {$ENDIF}
   yacclib_oo, SQL92Grammar_lexer, Classes, SQL92Grammar_parser_debug,
-  SysUtils, SQL92Nodes, Trackables;
-
+  SysUtils, SQL92Nodes, Trackables, MemDB2Misc;
 %}
 
 %classname SQL92GrammarParser
 
 %classvar  ParseTracker: TTracker;
 %classvar  ParseResult: TSqlSynNode;
+%classvar  ErrOptionSet: TMemDBSQLErrorOptionSet;
 %classvar  yySqlErrs: integer;
+%classvar  TmpInt: integer;
+%classvar  TmpStr, TmpStr2: string;
+%classvar  TmpIST: TSQLSynIntervalStringType;
+%classvar  TmpClass: TSqlSynNode;
 
 %classfunc  constructor Create;
 %classfunc  destructor Destroy; override;
@@ -63,6 +67,8 @@ uses
 %classfunc  function IsTimestampString(S: string): boolean;
 %classfunc  function GetIntervalStringType(S: string; out IST: TSQLSynIntervalStringType): boolean;
 %classfunc  function IsQualifiedNameText(S: string): boolean;
+%classfunc  procedure OptionalError(ErrType: TMemDBSQLErrorOption);
+%classfunc  function OptionalErrorString(ErrType: TMemDBSQLErrorOption): string;
 
 %{
 // space tab carriage_return line_feed no longer tokens.
@@ -339,6 +345,7 @@ uses
 
                 /* Non-reserved words used as keywords; see non_reserved_keyword. */
 		 _ADA
+		 _EXCLUSIVE
 		 _C
 		 _COBOL
 		 _COMMITTED
@@ -349,6 +356,7 @@ uses
 		 _REPEATABLE
 		 _SERIALIZABLE
 		 _SNAPSHOT
+		 _START
 		 _UNCOMMITTED
 
                  LEX_ERROR /* Does not appear anywhere in the grammar */
@@ -365,16 +373,6 @@ uses
 --h2 Basic Definitions of Characters Used, Tokens, Symbols, Etc.
 --/h2
 */
-
-%{
-  { YYaction local vars here - after comment, before first production. }
-  //TODO - Remove tmp decls if not required.
-  var
-    TmpInt: integer;
-    TmpStr, TmpStr2: string;
-    TmpIST: TSQLSynIntervalStringType;
-    TmpClass, TmpClass2: TSqlSynNode;
-%}
 
   regular_identifier : identifier_body          { $$.Text := UTF8ToString(Lexer.yytext);
                                                   $$.Obj := MakeClass(TSQLSynIdent);
@@ -396,6 +394,7 @@ uses
                 _ADA                            { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
         |       _C                              { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
         |       _COBOL                          { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _EXCLUSIVE                      { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
         |       _FORTRAN                        { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
         |       _MUMPS                          { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
         |       _PASCAL                         { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
@@ -404,6 +403,7 @@ uses
         |       _REPEATABLE                     { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
         |       _SERIALIZABLE                   { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
         |       _SNAPSHOT                       { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
+        |       _START                          { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
         |       _UNCOMMITTED                    { $$.Text := UTF8ToString(Lexer.yytext); $$.Obj := nil; }
         ;
 
@@ -488,7 +488,7 @@ uses
   national_character_string_literal :
         _national_character_string_literal_start
         national_character_string_literal_cont
-                                                { yyinfo('National character string interpreted as plain UTF-8 string.');
+                                                { OptionalError(seoErrorNatCharAsUtf8);
                                                   $$.Text := $1.Text + $2.Text;
                                                   $$.Obj := MakeClass(TSQLSynLiteral);
                                                   $$.Obj.SNodeType := sntExpr;
@@ -596,7 +596,7 @@ uses
   character_string_literal :
                 introducer character_set_specification
                 character_string_literal_main
-                                                { yyinfo('Charset specification ignored. Interpreting as UTF-8 string');
+                                                { OptionalError(seoErrorIgnoredCharSetSpecification);
                                                   $2.Obj.Free;
                                                   $$ := $3; }
         |       character_string_literal_main
@@ -683,7 +683,7 @@ uses
 
   identifier :
                 introducer character_set_specification actual_identifier
-                                                { yyinfo('Charset specification ignored. Interpreting as UTF-8 identifier');
+                                                { OptionalError(seoErrorIgnoredCharSetSpecification);
                                                   $2.Obj.Free;
                                                   $$ := $3; }
         |       actual_identifier
@@ -743,7 +743,7 @@ uses
                                                   else if SplitTimeZone($$.Text, TmpStr, TmpStr2) then
                                                   begin
                                                     $$.Text := TmpStr;
-                                                    yyinfo('Time zone ignored in timestamp string.');
+                                                    OptionalError(seoErrorIgnoredTimeZoneInLiteral);
                                                   end; }
         ;
 
@@ -840,7 +840,7 @@ uses
 
   module_character_set_specification : _NAMES _ARE character_set_specification
                                                 { $$.Text := ''; $$.Obj := nil;
-                                                  yyinfo('Charset specification ignored in module decl.');
+                                                  OptionalError(seoErrorIgnoredCharSetSpecification);
                                                   $3.Obj.Free; }
         ;
 
@@ -1130,7 +1130,7 @@ uses
         |       _CHARACTER _SET character_set_specification
                                                 { $$.Text := '';
                                                   $$.Obj := nil;
-                                                  yyinfo('Character set specification ignored in type decl. UTF-8 strings please.');
+                                                  OptionalError(seoErrorIgnoredCharSetSpecification);
                                                   $3.Obj.Free; }
         ;
 
@@ -1171,14 +1171,14 @@ uses
                                                   $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString;
-                                                  yyinfo('Representing single chars as strings.');}
+                                                  OptionalError(seoErrorRepresentCharsAsStrings);}
 	|	_CHAR
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
                                                   $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtString;
-                                                  yyinfo('Representing single chars as strings.');}
+                                                  OptionalError(seoErrorRepresentCharsAsStrings);}
 	|	_CHARACTER _VARYING
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
@@ -1201,7 +1201,7 @@ uses
 
   character_string_type_len :
                 left_paren length right_paren
-                                                { yyinfo('Character string type length declaration ignored.');
+                                                { OptionalError(seoErrorIgnoredCharLengthDecl);
                                                   $$.Text := ''; $$.Obj := nil;
                                                   $2.Obj.Free; }
         ;
@@ -1253,21 +1253,21 @@ uses
                                                   $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString;
-                                                  yyinfo('Representing single chars as strings.');}
+                                                  OptionalError(seoErrorRepresentCharsAsStrings);}
 	|	_NATIONAL _CHAR
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
                                                   $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString;
-                                                  yyinfo('Representing single chars as strings.');}
+                                                  OptionalError(seoErrorRepresentCharsAsStrings);}
 	|	_NCHAR
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
                                                   $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtNatString;
-                                                  yyinfo('Representing single chars as strings.');}
+                                                  OptionalError(seoErrorRepresentCharsAsStrings);}
 	|	_NATIONAL _CHARACTER _VARYING
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
@@ -1307,7 +1307,7 @@ uses
                                                   $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtBitString;
-                                                  yyinfo('Representing single bits as bit strings.');}
+                                                  OptionalError(seoErrorRepresentBitsAsStrings);}
 	|	_BIT _VARYING
                                                 { $$.Text := '';
                                                   $$.Obj := MakeClass(TSQLSynType);
@@ -1375,7 +1375,7 @@ uses
                                                   $4.Obj.Free; }
         |       left_paren precision right_paren
                                                 { $$.Text := ''; $$.Obj := nil;
-                                                  yyinfo('Integer precision ignored in type.');
+                                                  OptionalError(seoErrorIgnoredIntPrecision);
                                                   $2.Obj.Free; }
         ;
 
@@ -1400,7 +1400,7 @@ uses
                                                   $$.Obj.SNodeType := sntType;
                                                   with $$.Obj as TSQLSynType do
                                                     GeneralType := sgtApproxNumeric;
-                                                  yyinfo('Floating point precision ignored in type.');
+                                                  OptionalError(seoErrorIgnoredFPPrecision);
                                                   $3.Obj.Free; }
 	|	_REAL
                                                 { $$.Text := '';
@@ -1440,7 +1440,7 @@ uses
   timestamp_precision_opt :
         /* Empty */                             { $$.Text := ''; $$.Obj := nil; }
         |       left_paren timestamp_precision right_paren
-                                                { yyinfo('Timestamp precision ignored.');
+                                                { OptionalError(seoErrorIgnoredTimestampPrecision);
                                                   $$.Text := ''; $$.obj := nil;
                                                   $2.Obj.Free; }
         ;
@@ -1448,7 +1448,7 @@ uses
   time_precision_opt :
         /* Empty */                             { $$.Text := ''; $$.Obj := nil; }
         |       left_paren time_precision right_paren
-                                                { yyinfo('Time precision ignored.');
+                                                { OptionalError(seoErrorIgnoredTimePrecision);
                                                   $$.Text := ''; $$.obj := nil;
                                                   $2.Obj.Free; }
         ;
@@ -1523,7 +1523,7 @@ uses
                                                 { $$ := $1; }
         |       non_second_datetime_field left_paren precision right_paren
                                                 { $$ := $1;
-                                                  yyinfo('Datetime field precision ignored.');
+                                                  OptionalError(seoErrorIgnoredDateTimePrecision);
                                                   $3.Obj.Free; }
         ;
 
@@ -1551,7 +1551,7 @@ uses
                                                 { $$.Text := ''; $$.Obj := TSqlSynNode(sqfSecond); }
         |       _SECOND left_paren precision right_paren
                                                 { $$.Text := ''; $$.Obj := TSqlSYnNode(sqfSecond);
-                                                  yyinfo('Datetime field precision ignored.');
+                                                  OptionalError(seoErrorIgnoredDateTimePrecision);
                                                   $3.Obj.Free; }
         ;
 
@@ -1564,7 +1564,7 @@ uses
                                                 { $$.Text := ''; $$.obj := nil; }
         |       left_paren interval_leading_field_precision single_datetime_field_opt2 right_paren
                                                 { $$.Text := ''; $$.obj := nil;
-                                                  yyinfo('Leading field precision ignored.');
+                                                  OptionalError(seoErrorIgnoredLeadFieldPrecision);
                                                   $2.Obj.Free; }
         ;
 
@@ -1573,7 +1573,7 @@ uses
                                                 { $$.Text := ''; $$.obj := nil; }
         |       comma interval_fractional_seconds_precision
                                                 { $$.Text := ''; $$.obj := nil;
-                                                  yyinfo('Fractional seconds precision ignored.');
+                                                  OptionalError(seoErrorIgnoredFracSecondsPrecision);
                                                   $2.Obj.Free; }
         ;
 
@@ -1872,7 +1872,7 @@ uses
                                                     BuiltInType := sftCurrentTime;
                                                   end;
                                                   $3.Obj.Free;
-                                                  yyinfo('Time precision ignored in current time function.'); }
+                                                  OptionalError(seoErrorIgnoredTimePrecision); }
         ;
 
   current_timestamp_value_function :
@@ -1897,7 +1897,7 @@ uses
                                                     BuiltInType := sftCurrentTimestamp;
                                                   end;
                                                   $3.Obj.Free;
-                                                  yyinfo('Timestamp precision ignored in current timestamp function.'); }
+                                                  OptionalError(seoErrorIgnoredTimestampPrecision); }
         ;
 
 /*
@@ -2020,7 +2020,7 @@ uses
 	|	check_constraint_definition
                                                 { $$.Text := '';
                                                   $$.Obj := nil;
-                                                  yyinfo('Arbitrary check constraints not supported at this time');
+                                                  OptionalError(seoErrorIgnoredArbitraryCheckConstraint);
                                                   $1.Obj.Free; }
         ;
 
@@ -4509,7 +4509,7 @@ The notation is written out longhand several times, instead;
 	|	check_constraint_definition
                                                 { $$.Text := '';
                                                   $$.Obj := nil;
-                                                  yyinfo('Arbitrary check constraints not supported at this time');
+                                                  OptionalError(seoErrorIgnoredArbitraryCheckConstraint);
                                                   $1.Obj.Free;}
         ;
 
@@ -4829,7 +4829,7 @@ The notation is written out longhand several times, instead;
 	|	grant_statement                         { $$ := $1; }
 	|	domain_definition                       { $$ := $1; }
 	|	character_set_definition                { $$.Text := ''; $$.Obj := nil;
-                                                          yyinfo('Character set definition in schema definition ignored.'); }
+                                                          OptionalError(seoErrorIgnoredCharSetDefinition); }
 	|	collation_definition                    { $$.Text := ''; $$.Obj := nil;
                                                           yyerror('Collation definitions not supported in schema definition'); }
 	|	translation_definition                  { $$.Text := ''; $$.Obj := nil;
@@ -4853,7 +4853,7 @@ The notation is written out longhand several times, instead;
         /* Empty */                                     { $$.Text := ''; $$.Obj := nil; }
         |       schema_character_set_specification
                                                         { $$.Text := ''; $$.Obj := nil;
-                                                          yyinfo('Character set specification ignored in schema definition.');
+                                                          OptionalError(seoErrorIgnoredCharSetSpecification);
                                                           $1.Obj.Free; }
         ;
 
@@ -4921,7 +4921,7 @@ The notation is written out longhand several times, instead;
 	|	grant_statement                         { $$ := $1; }
 	|	assertion_definition                    { $$ := $1; }
 	|	character_set_definition                { $$.Text := ''; $$.Obj := nil;
-                                                          yyinfo('Character set definition in schema ignored.'); }
+                                                          OptionalError(seoErrorIgnoredCharSetDefinition); }
 	|	collation_definition                    { $$.Text := ''; $$.Obj := nil;
                                                           yyerror('Collation definitions not supported in schema'); }
 	|	translation_definition                  { $$.Text := ''; $$.Obj := nil;
@@ -4968,7 +4968,7 @@ The notation is written out longhand several times, instead;
   domain_constraint :
 		constraint_name_definition_opt check_constraint_definition constraint_attributes_opt
                                                 { $$.Text := ''; $$.Obj := nil;
-                                                  yyinfo('Arbitrary check constraints not supported at this time');
+                                                  OptionalError(seoErrorIgnoredArbitraryCheckConstraint);
                                                   $1.Obj.Free;
                                                   $2.Obj.Free;
                                                   $3.Obj.Free; }
@@ -5220,7 +5220,8 @@ The notation is written out longhand several times, instead;
 
   assertion_definition :
 		_CREATE _ASSERTION constraint_name assertion_check constraint_attributes_opt
-                                                        { $$.Text := '';
+                                                        { (* TODO - Assertions a bit later
+                                                          $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynAssertion);
                                                           $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynAssertion do
@@ -5236,19 +5237,29 @@ The notation is written out longhand several times, instead;
                                                               InsertTailChild($5.Obj);
                                                               Attributes := $5.Obj as TSqlSynConstraintAttributes;
                                                             end;
-                                                          end; }
+                                                          end;
+                                                          *)
+                                                          OptionalError(seoErrorIgnoredAssertionDefinition);
+                                                          $3.Obj.Free;
+                                                          $4.Obj.Free;
+                                                          $5.Obj.Free;
+                                                          $$.Text := ''; $$.Obj := nil;
+                                                          }
 
         ;
 
   assertion_check : _CHECK left_paren search_condition right_paren
-                                                        { $$ := $3; }
+                                                { $$.Text := '';
+                                                  $$.Obj := nil;
+                                                  OptionalError(seoErrorIgnoredArbitraryCheckConstraint);
+                                                  $3.Obj.Free; }
         ;
 
   character_set_definition :
 		_CREATE _CHARACTER _SET character_set_name as_opt character_set_source
 		charset_collation_opt
                                                         { $$.Text := ''; $$.Obj := nil;
-                                                          yyinfo('Create character set ignored.');
+                                                          OptionalError(seoErrorIgnoredCharSetCreation);
                                                           //Character set definitions ignored.
                                                           $4.Obj.Free;
                                                           $6.Obj.Free;
@@ -5431,7 +5442,7 @@ The notation is written out longhand several times, instead;
 	|	alter_domain_statement                  { $$ := $1; }
 	|	drop_domain_statement                   { $$ := $1; }
 	|	drop_character_set_statement            { $$ := $1;
-                                                          yyinfo('Drop character set ignored.');}
+                                                          OptionalError(seoErrorIgnoredCharSetDrop);}
 	|	drop_collation_statement                { $$.Text := ''; $$.Obj := nil;
                                                           yyerror('Drop collation not supported in schema'); }
 	|	drop_translation_statement              { $$.Text := ''; $$.Obj := nil;
@@ -6161,10 +6172,38 @@ The notation is written out longhand several times, instead;
         ;
 
   SQL_transaction_statement :
-		set_transaction_statement       { $$ := $1; }
+		start_transaction_statement     { $$ := $1; }
+	|	set_transaction_statement       { $$ := $1; }
 	|	set_constraints_mode_statement  { $$ := $1; }
 	|	commit_statement                { $$ := $1; }
 	|	rollback_statement              { $$ := $1; }
+        ;
+
+  /* START TRANSACTION is SQL:1999, not SQL-92. START is non-reserved here
+     so existing names called "start" still work. */
+
+  start_transaction_statement :
+                _START _TRANSACTION
+                                                { $$.Text := '';
+                                                  $$.Obj := MakeClass(TSqlSynStartTransactionStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
+                                                  with $$.Obj as TSqlSynStartTransactionStatement do
+                                                  begin
+                                                    StructuralType := sstMiscStatement;
+                                                    MiscStatementType := smstStartTransaction;
+                                                    ModeList := nil;
+                                                  end; }
+        |       _START _TRANSACTION transaction_mode_list
+                                                { $$.Text := '';
+                                                  $$.Obj := MakeClass(TSqlSynStartTransactionStatement);
+                                                  $$.Obj.SNodeType := sntStructural;
+                                                  with $$.Obj as TSqlSynStartTransactionStatement do
+                                                  begin
+                                                    StructuralType := sstMiscStatement;
+                                                    MiscStatementType := smstStartTransaction;
+                                                    InsertTailChild($3.Obj);
+                                                    ModeList := $3.Obj as TSqlSynList;
+                                                  end; }
         ;
 
   set_transaction_statement :
@@ -6224,6 +6263,9 @@ The notation is written out longhand several times, instead;
         |       _SNAPSHOT                       { $$.Text := ''; $$.Obj := TSqlSynNode(tivSnapshot); }
         ;
 
+  /* READ ONLY EXCLUSIVE / READ WRITE EXCLUSIVE are MemDB extensions.
+     Without EXCLUSIVE, transactions are shared. EXCLUSIVE is non-reserved. */
+
   transaction_access_mode :
                 _READ _ONLY
                                                 { $$.Text := '';
@@ -6233,7 +6275,17 @@ The notation is written out longhand several times, instead;
                                                   begin
                                                     StructuralType := sstTransactionMode;
                                                     ModeType := tmtAccessType;
-                                                    RWVal := trwReadOnly;
+                                                    RWVal := trwReadOnlyShared;
+                                                  end; }
+        |       _READ _ONLY _EXCLUSIVE
+                                                { $$.Text := '';
+                                                  $$.Obj := MakeClass(TTransactionMode);
+                                                  $$.Obj.SNodeType := sntStructural;
+                                                  with $$.Obj as TTransactionMode do
+                                                  begin
+                                                    StructuralType := sstTransactionMode;
+                                                    ModeType := tmtAccessType;
+                                                    RWVal := trwReadOnlyExclusive;
                                                   end; }
         |       _READ _WRITE
                                                 { $$.Text := '';
@@ -6243,7 +6295,17 @@ The notation is written out longhand several times, instead;
                                                   begin
                                                     StructuralType := sstTransactionMode;
                                                     ModeType := tmtAccessType;
-                                                    RWVal := trwReadWrite;
+                                                    RWVal := trwReadWriteShared;
+                                                  end; }
+        |       _READ _WRITE _EXCLUSIVE
+                                                { $$.Text := '';
+                                                  $$.Obj := MakeClass(TTransactionMode);
+                                                  $$.Obj.SNodeType := sntStructural;
+                                                  with $$.Obj as TTransactionMode do
+                                                  begin
+                                                    StructuralType := sstTransactionMode;
+                                                    ModeType := tmtAccessType;
+                                                    RWVal := trwReadWriteExclusive;
                                                   end; }
         ;
 
@@ -6607,7 +6669,6 @@ Note that <colon> is written as a literal colon in the ANSI grammar;
                                                           $$.Obj.SNodeType := sntExpr;
                                                           with $$.Obj as TSqlSynDirectQueryWrapper do
                                                           begin
-                                                            
                                                             ExprType := setDirectQueryWrapper;
                                                             InsertTailChild($1.Obj);
                                                             Query := $1.Obj as TSqlSynExpr;
@@ -6685,6 +6746,7 @@ begin
   inherited;
   Lexer := SQL92GrammarLexer.Create;
   ParseTracker := TTracker.Create;
+  yyactioninfo := true;
 end;
 
 destructor SQL92GrammarParser.Destroy;
@@ -7042,6 +7104,41 @@ begin
       result := -1; //Accept possible after syntax error.
     FreeAndNil(ParseResult);
     ParseTracker.FreeTrackedClassesAndReset;
+  end;
+end;
+
+procedure Sql92GrammarParser.OptionalError(ErrType: TMemDBSQLErrorOption);
+begin
+  if ErrType in ErrOptionSet then
+    yyerror(OptionalErrorString(ErrType))
+  else
+    yyinfo(OptionalErrorString(ErrType));
+end;
+
+function Sql92GrammarParser.OptionalErrorString(ErrType: TMemDBSQLErrorOption): string;
+begin
+  case ErrType of
+    seoErrorNatCharAsUtf8: result := 'National character string interpreted as plain UTF-8 string.';
+    seoErrorIgnoredCharSetSpecification: result := 'Character set specification ignored. Interpreting as UTF-8.';
+    seoErrorIgnoredCharSetDefinition: result := 'Character set definition in schema ignored.';
+    seoErrorIgnoredCharSetCreation: result := 'Create character set ignored.';
+    seoErrorIgnoredCharSetDrop: result := 'Drop character set ignored.';
+    seoErrorIgnoredTimeZoneInLiteral: result := 'Time zone ignored in timestamp string.';
+    seoErrorRepresentCharsAsStrings: result := 'Representing single chars as strings.';
+    seoErrorRepresentBitsAsStrings: result := 'Representing single bits as bit strings.';
+    seoErrorIgnoredCharLengthDecl: result := 'Character string type length declaration ignored.';
+    seoErrorIgnoredIntPrecision: result := 'Integer precision ignored in type.';
+    seoErrorIgnoredFPPrecision: result := 'Floating point precision ignored in type.';
+    seoErrorIgnoredTimestampPrecision: result := 'Timestamp precision ignored.';
+    seoErrorIgnoredTimePrecision: result := 'Time precision ignored.';
+    seoErrorIgnoredDateTimePrecision: result := 'Datetime field precision ignored.';
+    seoErrorIgnoredLeadFieldPrecision: result := 'Leading field precision ignored.';
+    seoErrorIgnoredFracSecondsPrecision: result := 'Fractional seconds precision ignored.';
+    seoErrorIgnoredArbitraryCheckConstraint: result := 'Arbitrary check constraint ignored (not yet supported).';
+    seoErrorIgnoredAssertionDefinition: result := 'Assertion definition ignored. (not yet supported)';
+  else
+    Assert(false);
+    result := 'Unknown error type.';
   end;
 end;
 

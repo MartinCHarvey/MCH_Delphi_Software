@@ -143,6 +143,7 @@ type
     destructor Destroy; override;
     function Clone(const Tid: TTransactionId): TMemDBIndexGeneric; override;
     function Find(Sel: TAbSelType; SV: TMemDBIndexSearchVal): TMemDBIndexLeaf;
+    function FindNear(Sel: TAbSelType; SV: TMemDbIndexSearchVal): TMemDbIndexLeaf;
 
     property FinalFieldOffsets: TFieldOffsets read FFinalFieldOffsets write SetFinalFieldOffsets;
     property SparseFieldOffsets: TFieldOffsets read FSparseFieldOffsets write SetSparseFieldOffsets;
@@ -951,6 +952,16 @@ begin
   if not Assigned(SV) then
     raise EMemDBException.Create(S_FIND_REQUIRES_SEARCHVAL);
   result := SearchItem(SV, Root) as TMemDbIndexLeaf;
+end;
+
+function TMemDBIndex.FindNear(Sel: TAbSelType; SV: TMemDbIndexSearchVal): TMemDbIndexLeaf;
+var
+  Root: TMemDBIndexLeaf;
+begin
+  Root := SelToRoot(Sel) as TMemDbIndexLeaf;
+  if not Assigned(SV) then
+    raise EMemDBException.Create(S_FIND_REQUIRES_SEARCHVAL);
+  result := SearchNearItem(SV, Root) as TMemDbIndexLeaf;
 end;
 
 { TMemDbIndexLeafGeneric }
