@@ -27,7 +27,7 @@ IN THE SOFTWARE.
 interface
 
 uses CommonNodes, SysUtils, Trackables, SQL92Data, MemDB2Misc, MemDB2,
-  MemDB2SQLAPI;
+  MemDB2SQLAPI, Classes;
 
 { N.B All this written with "bare minimum necessary" at the moment.
   I don't yet know how the various subsystems / structures will pan out,
@@ -116,6 +116,10 @@ type
     procedure CopyPlainProperties(Src:TSqlSynNode);
     procedure CloneChildren(Src: TSqlSynNode);
     procedure CopyClassProperties(Src: TSqlSynNode);
+
+    function GetSymTab: TSqlSymTab; virtual;
+    procedure SetSymTab(Tab: TSqlSymTab); virtual;
+    function ApplySchemaNaming(Name: string): string;
   public
     //Absolute top level node.
     function Top: TSqlSynTopLevel;
@@ -162,6 +166,15 @@ type
     //copying at clone time.
     procedure Assign(Src: TSqlSynNode); virtual;
     procedure DeepAssign(Src: TSqlSynNode); virtual;
+
+    //Similar to OptionalError in parser.
+    procedure OptionalExecError(ErrType: TMemDBSQLErrorOption);
+    procedure LogExecOutput(Msg: string);
+
+    //TODO - Enclosing sym tab order should be same as sym tab containment,
+    //however details of temp/query-bound sym tabs and AS not yet finalised.
+    function GetEnclosingSymTab: TSqlSymTab;
+    property SymTab: TSqlSymTab read GetSymTab write SetSymTab;
   published
     //Set where each node is created (the .y actions).
     property SNodeType: TSQLSynNodeType read FSNodeType write FSNodeType;
@@ -239,6 +252,7 @@ type
     FIdent: TSqlSynIdent;
   public
     function ExprText: string; override;
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
   published
     property Ident: TSqlSynIdent read FIdent write FIdent;
   end;
@@ -318,6 +332,7 @@ type
     FLocalName: boolean;
   public
     function TreeAsText: string; override;
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; virtual;
   published
     //The name as written: delimited parts keep their quotes.
     property SqlText: string read FSqlText write FSqlText;
@@ -325,27 +340,6 @@ type
     property Wildcard: boolean read FWildcard write FWildCard;
     property LocalName: boolean read FLocalName write FLocalName;
   end;
-
-  //Expect some level of coercion allowed between literal types, and
-  //general types, but we'll get there in a bit.
-  //This is what you'd expect a basic language type to be.
-
-  TSQLGeneralType = (
-    sgtExactNumeric,
-    sgtApproxNumeric,
-    sgtNatString,
-    sgtString,
-    sgtBitString,
-    sgtHexString,
-    sgtDate,
-    sgtTime,
-    sgtTimestamp,
-    sgtInterval,
-    sgtRelation, { Returns something relation-like.
-                   Perhaps return for both rVal constructors as tVal constructors? }
-    sgtTruthValue,
-    sgtDomain    { With further type checking either by name or structure... }
-  );
 
   TSQLSynType = class(TSqlSynNode)
   private
@@ -474,8 +468,10 @@ type
     FAutoExclusive: boolean;
     FIso: TMDBIsolationLevel;
     FTMAPI: TMemAPISQL;
+    FLogStream: TStream;
+    FSymTab: TSqlSymTab;
 
-    procedure PostTxionStart;
+    procedure PostTxionStart(Txion: TMemDBTransaction);
     procedure ManualCommitTxion;
     procedure ManualRollbackTxion;
     procedure ManualStartTxion(Read: boolean; Exclusive: boolean; Iso: TMDBIsolationLevel);
@@ -485,11 +481,17 @@ type
     procedure AutoTxionStatement(Node: TSqlSynNode;
       out NeedsTxion: boolean;
       out CanAutoCommit: boolean);
+
+    function GetSymTab: TSqlSymTab; override;
+    procedure SetSymTab(Tab: TSqlSymTab); override;
   public
     constructor Create; override;
     constructor CreateWithTracker(Tracker: TTracker); override;
+    destructor Destroy; override;
     function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
     function TreeAsText: string; override;
+    property LogStream: TStream read FLogStream write FLogStream;
+    property TMAPI: TMemAPISQL read FTMAPI write FTMAPI;
   end;
 
   TSqlSynModuleAuth = class;
@@ -500,7 +502,13 @@ type
     FAuthClause: TSqlSynModuleAuth;
     FTempTables: TSqlSynList;
     FContents: TSqlSynList;
+    FSymTab: TSqlSymTab;
+  protected
+    function GetSymTab: TSqlSymTab; override;
+    procedure SetSymTab(Tab: TSqlSymTab); override;
   public
+    destructor Destroy; override;
+
     function TreeAsText: string; override;
   published
     property Language: TSqlSynIdent read FLanguage write FLanguage;
@@ -840,6 +848,8 @@ type
     function SelectHeadSql: string;
     function TableExprSql: string;
     function ExprText: string; override;
+
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
   published
     //Built for a bare joined table used as a query (SELECT * FROM <join>).
     property ImplicitJoinQuery: boolean read FImplicitJoinQuery write FImplicitJoinQuery;
@@ -880,6 +890,7 @@ type
     FColumns: TSqlSynList;
   public
     function ExprText: string; override;
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
   published
     property TableLike: TSqlSynExpr read FTableLike write FTableLike;
     property CorrelationName: TSqlSynIdent read FCorrelationName write FCorrelationName;
@@ -936,6 +947,7 @@ type
     FTableName: TSqlSynIdent;
   public
     function ExprText: string; override;
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
   published
     property TableName: TSqlSynIdent read FTableName write FTableName;
   end;
@@ -1214,20 +1226,14 @@ type
     property Right: TSqlsynExpr read FRight write FRight;
   end;
 
-  TSqlSynTruthValueType = (
-    tvtFalse,
-    tvtTrue,
-    tvtUnknown );
-
   TSqlSynTruthValue = class(TSqlSynLiteral)
   private
-    FTruthValue: TSqlSynTruthValueType;
+    FTruthValue: TSqlSynTruth;
   public
     function ExprText: string; override;
   published
-    property TruthValue: TSqlSynTruthValueType read FTruthValue write FTruthValue;
+    property TruthValue: TSqlSynTruth read FTruthValue write FTruthValue;
   end;
-
 
   TSqlSynUpdatability = class;
 
@@ -1312,7 +1318,13 @@ type
   private
     FAuthorization: TSQLSynIdent;
     FElements: TSqlSynList;
+    FSymTab: TSqlSymTab;
+  protected
+    function GetSymTab: TSqlSymTab; override;
+    procedure SetSymTab(Tab: TSqlSymTab); override;
   public
+    destructor Destroy; override;
+
     function TreeAsText: string; override;
   published
     property Authorization: TSQLSynIdent read FAuthorization write FAuthorization;
@@ -1885,7 +1897,18 @@ const
   S_TRANSACTION_ALREADY = 'Cannot start transaction: Already in one! ';
   S_TRANSACTION_SET_ALREADY = 'Cannot set transaction mode(s), in a transaction at the moment';
   S_TOP_LEVEL_UNKNOWN = 'Unknown top level object.';
+  S_TOP_LEVEL_UNKNOWN_MODE = 'Top level: unknown eval mode.';
   S_BAD_TRANSACTION_MODES = 'Bad transaction modes.';
+  S_UNABLE_DETERMINE_TXION_BEHAVIOUR = 'Unable to determine autostart/autocommit for statement.';
+  S_SELECT_UNKNOWN_MODE = 'Select statement: unknown eval mode';
+  S_EXPLICIT_TABLE_UNKNOWN_MODE = 'Explicit table: unknown eval mode';
+  S_IDENT_UNKNOWN_MODE = 'Identifier: unknown eval mode';
+  S_TOP_LEVEL_NO_ENCLOSING_SYMTAB = 'Enclosing symtab: Called on top level node!';
+  S_SYMTAB_FIND_UNDERFLOW = 'Enclosing symtab: search upward failed!';
+  S_NO_SYMTAB_FOR_THIS_NODE = 'No symtab for this node';
+  S_UNRESOLVED_IDENT = 'Unresolved identifier: ';
+  S_IDENT_WRONG_TYPE = 'Identifier wrong type: ';
+  S_CORRELATION_UNKNOWN_MODE = 'Correlation: unknown eval mode';
 
 function SymbolNameToString(const SymName: TSymbolName): string;
 begin
@@ -2476,6 +2499,58 @@ begin
   result := ChildrenSql(Self, ' ');
 end;
 
+procedure TSqlSynNode.OptionalExecError(ErrType: TMemDBSQLErrorOption);
+begin
+  if ErrType in Top.FTMAPI.CompatOptions.SQLErrorOptions then
+    raise ESqlSynNotSupportedException.CreateCtxt(
+      MemDb2Misc.OptionalSqlErrorString(ErrType), self, nil)
+  else
+    LogExecOutput('Warning: ' + MemDb2Misc.OptionalSqlErrorString(ErrType));
+end;
+
+procedure TSqlSynNode.LogExecOutput(Msg: string);
+  var
+  Tmp: UTF8String;
+  BLen: integer;
+begin
+  Msg := Msg + #13 + #10;
+  Tmp := UTF8Encode(Msg);
+  BLen := Length(Tmp);
+  Top.LogStream.WriteBuffer(Tmp[1], BLen);
+end;
+
+function TSqlSynNode.GetSymTab: TSqlSymTab;
+begin
+  result := nil;
+end;
+
+procedure TSqlSynNode.SetSymTab(Tab: TSqlSymTab);
+begin
+  raise ESqlSynInternalException.CreateCtxt(S_NO_SYMTAB_FOR_THIS_NODE, self, nil);
+end;
+
+function TsqlSynNode.GetEnclosingSymTab: TSqlSymTab;
+var
+  N: TSqlSynNode;
+begin
+  if not Assigned(FContainerNode) then
+    raise ESqlSynInternalException.Create(S_TOP_LEVEL_NO_ENCLOSING_SYMTAB);
+  N := FContainerNode as TSqlSynNode;
+  while Assigned(N) and not Assigned(N.SymTab) do
+    N := N.FContainerNode as TSqlSynNode;
+  //Every search up should terminate in a node with a symbol table.
+  if not Assigned(N) then
+    raise ESqlSynInternalException.Create(S_SYMTAB_FIND_UNDERFLOW);
+  result := N.SymTab;
+end;
+
+function TSqlSynNode.ApplySchemaNaming(Name: string): string;
+begin
+  result := Name;
+  //TODO.
+end;
+
+
 { TSqlSynList }
 
 procedure TSqlSynList.MergeEvalResult(Ctxt: TSqlEvalContext; var Res: TSqlVal; CRes: TSqlVal);
@@ -2484,6 +2559,8 @@ begin
     raise ESQLSynException.CreateCtxt(S_NO_RESULT_MERGE_DEFINED + ClassName, self, nil);
 end;
 
+//TODO - Remains to be seen whether we want lists to eval generically.
+//Might not be needed depending on the list parent.
 function TSqlSynList.Eval(Ctxt: TSqlEvalContext): TSqlVal;
 var
   C: TSqlSynNode;
@@ -2527,6 +2604,11 @@ begin
   result := NodeSql(Ident);
 end;
 
+function TSqlSynIdentWrapper.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+begin
+  result := Ident.Eval(Ctxt);
+end;
+
 { TSQLSynLiteral }
 
 function TSQLSynLiteral.ExprText: string;
@@ -2566,6 +2648,55 @@ begin
     result := IdentName;
   if LocalName then
     result := 'MODULE.' + result;
+end;
+
+function TSqlSynIdent.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+var
+  ST: TSqlSymTab;
+  Ent: TSqlSymEntry;
+  TmpName: string;
+begin
+  //Need ident to execute in some mode whereby we know the scope/type
+  //of names being resolved.
+  if NullOrDefaultEval(Ctxt) then
+    raise ESqlSynInternalException.Create(S_IDENT_UNKNOWN_MODE)
+  else if Ctxt.EvalMode = sevResolveCatalogObjects then
+  begin
+    if TSqlSymTab.NameIsQualified(IdentName) then
+    begin
+      ST := Top.GetSymTab;
+      //Qualified catalog lookup.
+      Ent := ST.LookupQualified(IdentName);
+    end
+    else
+    begin
+      //TODO - Not convinced this is quite right, but it should be
+      //close enough.
+      ST := GetEnclosingSymTab;
+      Ent := ST.AscendingLookup(IdentName);
+      if not Assigned(Ent) then
+      begin
+        TmpName := Top.ApplySchemaNaming(IdentName);
+        ST := Top.GetSymTab;
+        //Qualified catalog lookup.
+        Ent := ST.LookupQualified(TmpName);
+      end;
+    end;
+    if not Assigned(Ent) then
+      raise ESQLSynException.CreateCtxt(S_UNRESOLVED_IDENT + IdentName, self, nil);
+
+    //TODO - later sorts of entity type - also have to deal with "AS" identifiers.
+    if Ent.EntryType <> sttTable then
+      raise ESqlSynException.CreateCtxt(S_IDENT_WRONG_TYPE + IdentName
+        + ' ' + Sql92Data.EntryTypeStr[Ent.EntryType], self, nil);
+
+    TmpName := ST.EntryToQualified(Ent);
+
+    result := TSqlVal.MakeFromRelation(
+      TSqlRelation.TableIdentToRelation(TmpName));
+  end
+  else
+    ESqlSynInternalException.Create(S_IDENT_UNKNOWN_MODE);
 end;
 
 { TSQLSynType }
@@ -2625,6 +2756,16 @@ end;
 
 { TSqlSynTopLevel }
 
+function TSqlSynTopLevel.GetSymTab: TSqlSymTab;
+begin
+  result := FSymTab;
+end;
+
+procedure TSqlSynTopLevel.SetSymTab(Tab: TSqlSymTab);
+begin
+  FSymTab := Tab;
+end;
+
 procedure TSqlSynTopLevel.ManualStartTxion(Read: boolean; Exclusive: boolean; Iso: TMDBIsolationLevel);
 begin
   if Assigned(FTransaction) or Assigned(FAutoTransaction) then
@@ -2652,18 +2793,16 @@ begin
     else
       Mode := amWriteRWShare;
   end;
-  FAutoTransaction := (FTMAPI.AssociatedSession as TMemDBSession)
+  result := (FTMAPI.AssociatedSession as TMemDBSession)
     .StartTransaction(Mode, Sync, Iso);
-  PostTxionStart;
+  PostTxionStart(result);
 end;
 
 
 procedure TSqlSynTopLevel.AutoStartTxion;
 begin
   if not (Assigned(FTransaction) or Assigned(FAutoTransaction)) then
-  begin
     FAutoTransaction := StartTxionInternal(FAutoRWRead, FAutoExclusive, FIso);
-  end;
 end;
 
 procedure TSqlSynTopLevel.ManualCommitTxion;
@@ -2722,69 +2861,307 @@ begin
   end;
 end;
 
-procedure TSqlSynTopLevel.PostTxionStart;
+procedure TSqlSynTopLevel.PostTxionStart(Txion: TMemDBTransaction);
+
+var
+  TblStrings: TStringList; //TODO - More later, for the moment just tables.
+
+  procedure TrimExisting(SymTab: TSqlSymTab);
+  var
+    C: integer;
+    Ent: TSqlSymEntry;
+    EntTab: TSqlSymTab;
+    QualName: string;
+  begin
+    C := 0;
+    while C < SymTab.Count do
+    begin
+      Ent := SymTab.ByIndex(C);
+      if Assigned(Ent.Tab) then
+      begin
+        EntTab := (Ent.Tab) as TSqlSymTab;
+        TrimExisting(EntTab);
+        if (EntTab.Count = 0) and not Assigned (EntTab.OwnerNode)then
+          SymTab.Delete(Ent.Name);
+        //TODO - Assert Ent.EntryType?
+      end
+      else
+      begin
+        //TODO - handle things other than tables.
+        if Ent.EntryType = sttTable then
+        begin
+          QualName := SymTab.EntryToQualified(Ent);
+          if TblStrings.IndexOf(QualName) < 0 then
+            SymTab.Delete(Ent.Name);
+        end;
+      end;
+    end;
+  end;
+
+  procedure AddNewPart(SymTab: TSqlSymTab; Name: string);
+  var
+    DPos: integer;
+    Ent: TSqlSymEntry;
+    NPart, NNext: string;
+    ChildTab: TSqlSymTab;
+  begin
+      DPos := Pos('.', Name);
+      if DPos > 0 then
+      begin
+        NPart := Copy(Name, 1, Pred(DPos));
+        NNext := Copy(Name, Succ(DPos), Length(Name));
+        ChildTab := nil;
+        Ent := SymTab.Lookup(NPart);
+        if Assigned(Ent) then
+        begin
+          if Ent.EntryType <> TSqlSymEntryType.sttSchema then
+            raise ESQLSynException.Create(S_SYMTAB_DUP_NAME + Name + ' ' +
+                                    EntryTypeStr[sttSchema] +
+                                    S_SYMTAB_CONFLICTS_WITH +
+                                    EntryTypeStr[Ent.EntryType]);
+          //Else OK, use child SymTab.
+          ChildTab := Ent.Tab as TSqlSymTab;
+          Assert(Assigned(ChildTab));
+        end;
+        if not Assigned(ChildTab) then
+        begin
+          ChildTab := TSqlSymTab.Create;
+          try
+            ChildTab.OwnerNode := nil;
+            ChildTab.SymTabName := NPart;
+            ChildTab.SymTabType := stttSchema;
+            ChildTab.ParentTab := SymTab;
+            SymTab.Insert(NPart, sttSchema, ChildTab, nil, nil);
+          except
+            ChildTab.Release;
+            raise;
+          end;
+        end;
+        AddNewPart(ChildTab, NNext);
+      end
+      else
+      begin
+        Ent := SymTab.Lookup(Name);
+        if Assigned(Ent) then
+        begin
+          if Ent.EntryType <> TSqlSymEntryType.sttTable then
+            raise ESQLSynException.Create(S_SYMTAB_DUP_NAME + Name + ' ' +
+                                    EntryTypeStr[sttTable] +
+                                    S_SYMTAB_CONFLICTS_WITH +
+                                    EntryTypeStr[Ent.EntryType]);
+          //Else, OK, already in catalog.
+        end
+        else
+        begin
+          //Need new entry for table.
+          SymTab.Insert(Name, TSqlSymEntrytype.sttTable, nil, nil, nil);
+        end;
+      end;
+  end;
+
+  procedure AddNew(SymTab: TSqlSymTab);
+  var
+    C: integer;
+  begin
+    for C := 0 to Pred(TblStrings.Count) do
+      AddNewPart(SymTab, TblStrings[C]);
+  end;
+
+var
+  API: TMemAPIDatabase;
+  TblAPI: TMemAPITable;
+  i: integer;
+
 begin
-  Assert(false);
-  //TODO
+  API := Txion.GetAPI;
+  try
+    TblStrings := API.GetEntityNames;
+    try
+      i := 0;
+      while i < TblStrings.Count do
+      begin
+        TblAPI := API.GetAPIObjectFromEntity(TblStrings[i], APITableMetadata) as TMemAPITable;
+        if Assigned(TblAPI) then
+        begin
+          Inc(i);
+          TblAPI.Free;
+        end
+        else
+          TblStrings.Delete(i);
+      end;
+      TrimExisting(SymTab);
+      AddNew(SymTab);
+    finally
+      TblStrings.Free;
+    end;
+  finally
+    API.Free;
+  end;
 end;
 
 procedure TSqlSynTopLevel.AutoTxionStatement(Node: TSqlSynNode;
   out NeedsTxion: boolean;
   out CanAutoCommit: boolean);
 begin
-  Assert(false);
-  //TODO
+  Assert(Assigned(Node));
+  case Node.SNodeType of
+    sntExpr: begin
+      if (Node as TSqlSYnExpr).ExprType = setDirectQueryWrapper then
+      begin
+        NeedsTxion := true;
+        CanAutoCommit := true;
+      end
+      else
+        ESqlSynInternalException.Create(S_UNABLE_DETERMINE_TXION_BEHAVIOUR);
+    end;
+    sntStructural: begin
+      case (Node as TSqlSynStructural).StructuralType of
+        sstDmlNoCursor: begin
+          NeedsTxion := true;
+          CanAutoCommit := true;
+        end;
+        sstCreateorDecl, sstDrop,sstAlter: begin
+          case (Node as TSQLSynCreateOrDecl).CreateOrDeclType of
+            codTable, codView: begin
+              NeedsTxion := true;
+              CanAutoCommit := true;
+            end;
+            //Cursors not declared in interactive SQL (Modules only).
+            codSchema: begin
+              //Schema defns can define tables/ views.
+              NeedsTxion := true;
+              CanAutoCommit := true;
+            end;
+            codDomain, codAssertion: begin
+              //TODO Currently domains / assertions have no persistent state.
+              NeedsTxion := false;
+              CanAutoCommit := false;
+            end;
+          else
+            raise ESqlSynInternalException.Create(S_UNABLE_DETERMINE_TXION_BEHAVIOUR);
+          end;
+        end;
+        sstMiscStatement: begin
+          case (Node as TSqlSynMiscStatement).MiscStatementType of
+            smstGrant, smstRevoke: begin
+              //No persistent state for permissions at the moment.
+              NeedsTxion := false;
+              CanAutoCommit := false;
+            end;
+            smstStartTransaction, smstSetTransaction,
+            smstCommit, smstRollback: begin
+              //Explicitly no auto txion handling for c/r.
+              NeedsTxion := false;
+              CanAutoCommit := false;
+            end;
+            smstSetConstraintsMode: begin
+              //TODO And we'll shrug our shoulders on contraints mode for the moment.
+              NeedsTxion := false;
+              CanAutoCommit := false;
+            end;
+            smstConnect, smstSetConnection,
+            smstDisconnect, smstSessionSet: begin
+              //Session statements are explicitly ignored, we handle sessions in pascal.
+              NeedsTxion := false;
+              CanAutoCommit := false;
+            end
+          else
+            raise ESqlSynInternalException.Create(S_UNABLE_DETERMINE_TXION_BEHAVIOUR);
+          end;
+        end;
+      else
+        raise ESqlSynInternalException.Create(S_UNABLE_DETERMINE_TXION_BEHAVIOUR);
+      end;
+    end;
+  else
+    raise ESqlSynInternalException.Create(S_UNABLE_DETERMINE_TXION_BEHAVIOUR);
+  end;
 end;
 
 constructor TSqlSynTopLevel.Create;
 begin
   inherited;
   FIso := ilReadRepeatable;
+  FSymTab := TSqlSymTab.Create;
+  FSymTab.OwnerNode := self;
 end;
 
 constructor TSqlSynTopLevel.CreateWithTracker(Tracker: TTracker);
 begin
   inherited;
   FIso := ilReadRepeatable;
+  FSymTab := TSqlSymTab.Create;
+  FSymTab.OwnerNode := self;
+end;
+
+destructor TSqlSynTopLevel.Destroy;
+begin
+  if Assigned(FTransaction) then
+    FTransaction.RollbackAndFree;
+  if Assigned(FAutoTransaction) then
+    FAutoTransaction.RollbackAndFree;
+  if Assigned(FSymTab) then
+    FSymTab.OwnerNode := nil;
+  FSymTab.Release;
+  inherited;
 end;
 
 function TSqlSynTopLevel.Eval(Ctxt: TSqlEvalContext): TSqlVal;
-var
-  C, Ch: TSqlSynNode;
-  NeedsTxion, CanAutoCommit: boolean;
-  StRet: TSqlVal;
-begin
-  result := nil;
-  StRet := nil;
-  try
+
+  procedure DefaultEval;
+  var
+    StRet: TSqlVal;
+    C, Ch: TSqlSynNode;
+    NeedsTxion, CanAutoCommit: boolean;
+  begin
+    result := nil;
+    StRet := nil;
     try
       C := FirstChild;
-      if C is TSqlSynList then
-      begin
-        //Top level statements.
-        Ch := C.FirstChild;
-        while Assigned(Ch) do
-        begin
-          AutoTxionStatement(Ch, NeedsTxion, CanAutoCommit);
-          if NeedsTxion then
-            AutoStartTxion;
-          StRet := Ch.Eval(Ctxt);
-          if CanAutoCommit then
-            AutoCommitTxion;
-          Ch := Ch.NextSibling;
+      case C.SNodeType of
+        sntList: begin
+          //TODO - Module imports.
+          //TODO - Initial Symtab population.
+          Assert(C is TSqlSynList);
+          //Top level statements.
+          Ch := C.FirstChild;
+          while Assigned(Ch) do
+          begin
+            AutoTxionStatement(Ch, NeedsTxion, CanAutoCommit);
+            if NeedsTxion then
+              AutoStartTxion;
+            StRet.Release;
+            StRet := Ch.Eval(Ctxt);
+            if CanAutoCommit then
+              AutoCommitTxion;
+            Ch := Ch.NextSibling;
+          end;
         end;
-      end
-      else if C is TSQLSynModule then
-      begin { nop } end
+        sntStructural: begin
+          Assert(C is TSqlSynStructural);
+          if (C as TSqlSYnStructural).StructuralType = sstModule then
+          begin
+            //TODO - Some module registration mechanism.
+            //TODO - modules / schemas, wholesale copying of nodes and fixing up of tables.
+          end
+          else
+            raise ESQLSynInternalException.CreateCtxt(S_TOP_LEVEL_UNKNOWN, self, nil);
+        end;
       else
-        raise ESQLSynException.CreateCtxt(S_TOP_LEVEL_UNKNOWN, self, nil);
+        raise ESQLSynInternalException.CreateCtxt(S_TOP_LEVEL_UNKNOWN, self, nil);
+      end;
+      result := StRet;
+      StRet := nil;
     finally
-      StRet.Free;
+      StRet.Release;
     end;
-  except
-    result.Free;
-    raise;
   end;
+
+begin
+  if NullOrDefaultEval(Ctxt) then
+    DefaultEval
+  else
+   raise ESqlSynInternalException.CreateCtxt(S_TOP_LEVEL_UNKNOWN_MODE, self, nil);
 end;
 
 function TSqlSynTopLevel.TreeAsText: string;
@@ -2811,6 +3188,24 @@ begin
 end;
 
 { TSQLSynModule }
+
+destructor TSqlSynModule.Destroy;
+begin
+  if Assigned(FSymTab) then
+    FSymTab.OwnerNode := nil;
+  FSymTab.Release;
+  inherited;
+end;
+
+function TSqlSynModule.GetSymTab: TSqlSymTab;
+begin
+  result := FSymTab;
+end;
+
+procedure TSqlSynModule.SetSymTab(Tab: TSqlSymTab);
+begin
+  FSymTab := Tab;
+end;
 
 function TSQLSynModule.TreeAsText: string;
 var
@@ -3137,6 +3532,60 @@ begin
     result := SelectHeadSql + TableExprSql;
 end;
 
+{
+    FImplicitJoinQuery: boolean;
+    FQuantifier: TSqlSynSetFunctionQuantifier;
+    FSelectList: TSqlSynSelectList;
+    //TODO - Class types for these??
+    FFrom: TSqlSynList;
+    FWhere: TSqlSynExpr;
+    FGroupBy: TSqlSynList;
+    FHaving: TSqlSynExpr;
+}
+
+function TSqlSynQuerySelect.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+
+  function EvalFrom: TSqlValList;
+  var
+    Ctxt: TSqlEvalContext;
+    Cx: TSqlSynNode;
+  begin
+    CTxt := TSqlEvalContext.Create;
+    try
+      Ctxt.EvalMode := sevResolveCatalogObjects;
+      Cx := From.FirstChild;
+      while Assigned(Cx) do
+      begin
+        AppendVal(result, Cx.Eval(Ctxt));
+        Cx := Cx.NextSibling;
+      end;
+    finally
+      Ctxt.Free;
+    end;
+  end;
+
+var
+  FromVals: TSqlValList;
+begin
+  result := nil;
+  try
+    if NullOrDefaultEval(Ctxt)
+      or (Ctxt.EvalMode = TSqlEvalMode.sevResolveCatalogObjects) then
+    begin
+      FromVals := EvalFrom;
+
+      result := TSqlVal.Create;
+
+    end
+    else
+      raise ESqlSynInternalException.Create(S_SELECT_UNKNOWN_MODE);
+  except
+    result.Free;
+    raise;
+  end;
+end;
+
+
 { TSqlSynDirectQueryWrapper }
 
 function TSqlSynDirectQueryWrapper.ExprText: string;
@@ -3157,6 +3606,32 @@ function TSqlSynCorrelation.ExprText: string;
 begin
   result := NodeSql(TableLike) + OptSql(' AS ', CorrelationName)
     + OptSql(' (', Columns, ')');
+end;
+
+function TSqlSynCorrelation.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+begin
+  //Need ident to execute in some mode whereby we know the scope/type
+  //of names being added to some symtab.
+  if NullOrDefaultEval(Ctxt) then
+    raise ESqlSynInternalException.Create(S_IDENT_UNKNOWN_MODE)
+  else if Ctxt.EvalMode = sevResolveCatalogObjects then
+  begin
+    //Val result (hopefully some relation) is being added as
+    //as a correlation name.
+    //But if correlation column spec, then create a relation inside a relation
+    //which renames the columns.
+    Assert(Assigned(TableLike));
+    Assert(Assigned(CorrelationName) or Assigned(Columns));
+    result := TableLike.Eval(Ctxt);
+
+    //TODO - Cont from here.
+
+    //property TableLike: TSqlSynExpr read FTableLike write FTableLike;
+    //property CorrelationName: TSqlSynIdent read FCorrelationName write FCorrelationName;
+    //property Columns: TSqlSynList read FColumns write FColumns;
+  end
+  else
+    ESqlSynInternalException.Create(S_CORRELATION_UNKNOWN_MODE);
 end;
 
 { TSqlSynJoinSpec }
@@ -3191,6 +3666,25 @@ begin
 end;
 
 { TSqlSynExplicitTable }
+
+function TSqlSynExplicitTable.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+var
+  CTxInner: TSqlEvalContext;
+begin
+  if SQL92Data.NullOrDefaultEval(Ctxt)
+    or (Ctxt.EvalMode = TSqlEvalMode.sevResolveCatalogObjects) then
+  begin
+    CtxInner := TSqlEvalContext.Create;
+    try
+      CtxInner.EvalMode := sevResolveCatalogObjects;
+      result := Self.TableName.Eval(CtxInner);
+    finally
+      CtxInner.Free;
+    end;
+  end
+  else
+    raise ESqlSynInternalException.Create(S_EXPLICIT_TABLE_UNKNOWN_MODE);
+end;
 
 function TSqlSynExplicitTable.ExprText: string;
 begin
@@ -3479,6 +3973,24 @@ begin
 end;
 
 { TSqlSynSchema }
+
+function TSqlSynSchema.GetSymTab: TSqlSymTab;
+begin
+  result := FSymTab;
+end;
+
+procedure TSqlSynSchema.SetSymTab(Tab: TSqlSymTab);
+begin
+  FSymTab := Tab;
+end;
+
+destructor TSqlSynSchema.Destroy;
+begin
+  if Assigned(FSymTab) then
+    FSymTab.OwnerNode := nil;
+  FSymTab.Release;
+  inherited;
+end;
 
 function TSqlSynSchema.TreeAsText: string;
 var

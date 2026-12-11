@@ -6,77 +6,94 @@ object SQLFrm: TSQLFrm
   ClientWidth = 576
   FormFactor.Width = 320
   FormFactor.Height = 480
-  FormFactor.Devices = [dkDesktop, dkiPhone, dkiPad]
+  FormFactor.Devices = [Desktop, iPhone, iPad]
   OnCreate = FormCreate
   OnShow = FormShow
   OnHide = FormHide
-  DesignerMobile = False
-  DesignerWidth = 0
-  DesignerHeight = 0
-  DesignerDeviceName = ''
-  DesignerOrientation = 0
+  DesignerMasterStyle = 0
   object ResMemo: TMemo
-    Align = alBottom
-    Height = 304.000000000000000000
+    Touch.InteractiveGestures = [Pan, LongTap, DoubleTap]
+    DataDetectorTypes = []
     Position.Y = 176.000000000000000000
+    Size.Width = 576.000000000000000000
+    Size.Height = 304.000000000000000000
+    Size.PlatformDefault = False
     TabOrder = 0
-    Width = 576.000000000000000000
+    Viewport.Width = 572.000000000000000000
+    Viewport.Height = 300.000000000000000000
   end
   object DbgLabel: TLabel
-    Height = 17.000000000000000000
     Position.X = 8.000000000000000000
     Position.Y = 152.000000000000000000
+    Size.Width = 321.000000000000000000
+    Size.Height = 17.000000000000000000
+    Size.PlatformDefault = False
     Text = 'NOTE: Debug build (assertions). Run release for speed tests.'
-    Width = 321.000000000000000000
+    TabOrder = 1
   end
   object Button1: TButton
-    Height = 22.000000000000000000
     Position.X = 544.000000000000000000
     Position.Y = 464.000000000000000000
+    Size.Width = 80.000000000000000000
+    Size.Height = 22.000000000000000000
+    Size.PlatformDefault = False
     TabOrder = 2
     Text = 'Button1'
-    Width = 80.000000000000000000
+    TextSettings.Trimming = None
   end
   object SQLNullCompat: TButton
-    Height = 22.000000000000000000
     Position.X = 8.000000000000000000
     Position.Y = 8.000000000000000000
+    Size.Width = 80.000000000000000000
+    Size.Height = 22.000000000000000000
+    Size.PlatformDefault = False
     TabOrder = 3
     Text = 'SQL NULLS'
-    Width = 80.000000000000000000
+    TextSettings.Trimming = None
     OnClick = SQLNullCompatClick
   end
   object SQLMemo: TMemo
-    Height = 73.000000000000000000
+    Touch.InteractiveGestures = [Pan, LongTap, DoubleTap]
+    DataDetectorTypes = []
     Position.Y = 68.000000000000000000
+    Size.Width = 577.000000000000000000
+    Size.Height = 73.000000000000000000
+    Size.PlatformDefault = False
     TabOrder = 4
-    Width = 577.000000000000000000
+    Viewport.Width = 573.000000000000000000
+    Viewport.Height = 69.000000000000000000
   end
   object ExecSqlBtn: TButton
-    Height = 22.000000000000000000
     Position.X = 184.000000000000000000
     Position.Y = 8.000000000000000000
+    Size.Width = 80.000000000000000000
+    Size.Height = 22.000000000000000000
+    Size.PlatformDefault = False
     TabOrder = 5
     Text = 'Exec SQL'
-    Width = 80.000000000000000000
+    TextSettings.Trimming = None
     OnClick = ExecSqlBtnClick
   end
   object ClearLogBtn: TButton
-    Height = 22.000000000000000000
     Position.X = 360.000000000000000000
     Position.Y = 8.000000000000000000
+    Size.Width = 80.000000000000000000
+    Size.Height = 22.000000000000000000
+    Size.PlatformDefault = False
     TabOrder = 6
     Text = 'Clear Log'
-    Width = 80.000000000000000000
+    TextSettings.Trimming = None
     OnClick = ClearLogBtnClick
   end
   object ClearSQLBtn: TButton
-    Height = 22.000000000000000000
     Position.X = 272.000000000000000000
     Position.Y = 8.000000000000000000
+    Size.Width = 80.000000000000000000
+    Size.Height = 22.000000000000000000
+    Size.PlatformDefault = False
     TabOrder = 7
     Text = 'Clear SQL'
-    Width = 80.000000000000000000
+    TextSettings.Trimming = None
     OnClick = ClearSQLBtnClick
   end
   object LoadBtn: TButton

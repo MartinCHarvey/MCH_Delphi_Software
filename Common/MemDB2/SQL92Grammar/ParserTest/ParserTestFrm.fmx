@@ -2,88 +2,109 @@ object Form1: TForm1
   Left = 0
   Top = 0
   Caption = 'Form1'
-  ClientHeight = 622
-  ClientWidth = 893
+  ClientHeight = 624
+  ClientWidth = 892
   FormFactor.Width = 320
   FormFactor.Height = 480
-  FormFactor.Devices = [dkDesktop, dkiPhone, dkiPad]
-  DesignerMobile = False
-  DesignerWidth = 0
-  DesignerHeight = 0
-  DesignerDeviceName = ''
-  DesignerOrientation = 0
+  FormFactor.Devices = [Desktop, iPhone, iPad]
+  DesignerMasterStyle = 0
   object OutputTree: TTreeView
-    Align = alMostRight
-    Height = 622.000000000000000000
-    Position.X = 616.000000000000000000
+    Align = MostRight
+    Position.X = 615.000000000000000000
+    Size.Width = 277.000000000000000000
+    Size.Height = 624.000000000000000000
+    Size.PlatformDefault = False
     TabOrder = 0
-    Width = 277.000000000000000000
+    Viewport.Width = 273.000000000000000000
+    Viewport.Height = 620.000000000000000000
   end
   object MemoPanel: TPanel
-    Align = alClient
-    Height = 573.000000000000000000
-    Width = 608.000000000000000000
+    Align = Client
+    Size.Width = 607.000000000000000000
+    Size.Height = 575.000000000000000000
+    Size.PlatformDefault = False
     TabOrder = 1
     object InputMemo: TMemo
-      Align = alMostTop
-      Height = 161.000000000000000000
+      Touch.InteractiveGestures = [Pan, LongTap, DoubleTap]
+      DataDetectorTypes = []
+      Align = Client
+      Size.Width = 607.000000000000000000
+      Size.Height = 216.000000000000000000
+      Size.PlatformDefault = False
       TabOrder = 0
-      Width = 608.000000000000000000
+      Viewport.Width = 603.000000000000000000
+      Viewport.Height = 212.000000000000000000
     end
     object OutputMemo: TMemo
-      Align = alClient
-      Height = 404.000000000000000000
+      Touch.InteractiveGestures = [Pan, LongTap, DoubleTap]
+      DataDetectorTypes = []
+      Align = MostBottom
+      Position.Y = 224.000000000000000000
+      Size.Width = 607.000000000000000000
+      Size.Height = 351.000000000000000000
+      Size.PlatformDefault = False
       TabOrder = 1
-      Width = 608.000000000000000000
+      Viewport.Width = 603.000000000000000000
+      Viewport.Height = 347.000000000000000000
     end
     object Splitter2: TSplitter
-      Align = alTop
+      Align = Bottom
       Cursor = crVSplit
-      Height = 8.000000000000000000
       MinSize = 20.000000000000000000
-      Position.Y = 161.000000000000000000
-      Width = 608.000000000000000000
+      Position.Y = 216.000000000000000000
+      Size.Width = 607.000000000000000000
+      Size.Height = 8.000000000000000000
+      Size.PlatformDefault = False
     end
   end
   object InputPanel: TPanel
-    Align = alTop
-    Height = 49.000000000000000000
-    Width = 608.000000000000000000
+    Align = Top
+    Size.Width = 615.000000000000000000
+    Size.Height = 49.000000000000000000
+    Size.PlatformDefault = False
     TabOrder = 2
     object TestLexer: TButton
-      Height = 22.000000000000000000
       Position.X = 8.000000000000000000
       Position.Y = 8.000000000000000000
+      Size.Width = 80.000000000000000000
+      Size.Height = 22.000000000000000000
+      Size.PlatformDefault = False
       TabOrder = 0
       Text = 'TestLexer'
-      Width = 80.000000000000000000
+      TextSettings.Trimming = None
       OnClick = TestLexerClick
     end
     object FromFileBtn: TButton
-      Height = 22.000000000000000000
       Position.X = 104.000000000000000000
       Position.Y = 8.000000000000000000
+      Size.Width = 80.000000000000000000
+      Size.Height = 22.000000000000000000
+      Size.PlatformDefault = False
       TabOrder = 1
       Text = 'Load...'
-      Width = 80.000000000000000000
+      TextSettings.Trimming = None
       OnClick = FromFileBtnClick
     end
     object FromTxtBtn: TButton
-      Height = 22.000000000000000000
       Position.X = 192.000000000000000000
       Position.Y = 8.000000000000000000
+      Size.Width = 80.000000000000000000
+      Size.Height = 22.000000000000000000
+      Size.PlatformDefault = False
       TabOrder = 2
       Text = 'Load Sample'
-      Width = 80.000000000000000000
+      TextSettings.Trimming = None
       OnClick = FromTxtBtnClick
     end
   end
   object Splitter1: TSplitter
-    Align = alMostRight
+    Align = Right
     Cursor = crHSplit
-    Height = 622.000000000000000000
     MinSize = 20.000000000000000000
-    Position.X = 608.000000000000000000
-    Width = 8.000000000000000000
+    Position.X = 607.000000000000000000
+    Position.Y = 49.000000000000000000
+    Size.Width = 8.000000000000000000
+    Size.Height = 575.000000000000000000
+    Size.PlatformDefault = False
   end
 end

@@ -10,8 +10,6 @@ uses
   DLList in '..\..\..\DLList\DLList.pas',
   BinaryTree in '..\..\..\Balanced Tree\BinaryTree.pas',
   SQL92Grammar_parser in '..\SQL92Grammar_parser.pas',
-  lexlib_oo in '..\..\..\..\..\github\tply41a\tply41a\lib_oo\lexlib_oo.pas',
-  yacclib_oo in '..\..\..\..\..\github\tply41a\tply41a\lib_oo\yacclib_oo.pas',
   SQL92Grammar_parser_debug in '..\SQL92Grammar_parser_debug.pas',
   YYSType_incl in '..\YYSType_incl.pas',
   LockAbstractions in '..\..\..\LockAbstractions\LockAbstractions.pas',
@@ -42,7 +40,9 @@ uses
   DLThreadQueue in '..\..\..\WorkItems\DLThreadQueue.pas',
   NullStream in '..\..\..\NullStream\NullStream.pas',
   PatchFreeMem in '..\..\..\PatchFreeMem\PatchFreeMem.pas',
-  MemDB2TestMisc in '..\..\Test\MemDB2TestMisc.pas';
+  MemDB2TestMisc in '..\..\Test\MemDB2TestMisc.pas',
+  lexlib_oo in '..\..\..\..\..\github\MCH-TPLY41\tply41a\lib_oo\lexlib_oo.pas',
+  yacclib_oo in '..\..\..\..\..\github\MCH-TPLY41\tply41a\lib_oo\yacclib_oo.pas';
 
 {$R *.res}
 

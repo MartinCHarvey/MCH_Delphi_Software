@@ -52,6 +52,7 @@ type
     function GetApiObject(ID: TMemDBAPIId; RaiseIfNoAPI: boolean = true): TMemDBBaseAPI; virtual; abstract;
   public
     procedure SetCompatOptions(const Opts: TMemDBCompatOptions); virtual;
+    property CompatOptions: TMemDBCompatOptions read FApiOpts;
   end;
 
   TMemDBGlobalAPI = class(TMemDBBaseAPI)

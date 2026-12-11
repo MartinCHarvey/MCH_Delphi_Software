@@ -41,9 +41,9 @@ uses
   SQL92Grammar_parser_debug in '..\SQL92Grammar\SQL92Grammar_parser_debug.pas',
   SQL92Nodes in '..\SQL92Grammar\SQL92Nodes.pas',
   YYSType_incl in '..\SQL92Grammar\YYSType_incl.pas',
-  lexlib_oo in '..\..\..\..\github\tply41a\tply41a\lib_oo\lexlib_oo.pas',
-  yacclib_oo in '..\..\..\..\github\tply41a\tply41a\lib_oo\yacclib_oo.pas',
-  CommonNodes in '..\..\HTMLParser\CommonNodes.pas';
+  CommonNodes in '..\..\HTMLParser\CommonNodes.pas',
+  lexlib_oo in '..\..\..\..\github\MCH-TPLY41\tply41a\lib_oo\lexlib_oo.pas',
+  yacclib_oo in '..\..\..\..\github\MCH-TPLY41\tply41a\lib_oo\yacclib_oo.pas';
 
 {$R *.res}
 

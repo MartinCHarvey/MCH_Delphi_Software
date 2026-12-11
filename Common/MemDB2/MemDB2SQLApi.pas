@@ -64,6 +64,9 @@ uses MemDB2Misc, SQL92Grammar_parser, SQL92Nodes;
 
 const
   S_QUERY_NOT_STARTED_CLEARDOWN = 'SQL query not started; DB stopping.';
+{IF !DEFINED MEMDB2_TEST_APP}
+  S_UNDER_CONSTRUCTION = 'SQL QUERY: Not yet fully implemented, do not use in production code.';
+{ENDIF}
 
 { TMemAPISQL }
 
@@ -155,6 +158,9 @@ var
   Parser: Sql92GrammarParser;
   PRet: integer;
 begin
+{$IF !DEFINED MEMDB2_TEST_APP}
+  raise EMemDBAPIException.Create(S_UNDER_CONSTRUCTION);
+{$ENDIF}
   Parser := nil;
   OutStr := nil;
   Result := nil;
@@ -173,7 +179,17 @@ begin
       FTree := Parser.ParseResult;
       Parser.ParseResult := nil;
       try
-        result := (FTree as TSqlSynNode).Eval(nil);
+        with FTree as TSqlSynTopLevel do
+        begin
+          try
+            TMAPI := self;
+            LogStream := OutStr;
+            result := Eval(nil);
+          finally
+            TMAPI := nil;
+            LogStream := nil;
+          end;
+        end;
       except
         on E: Exception do
         begin

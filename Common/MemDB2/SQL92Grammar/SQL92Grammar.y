@@ -33,7 +33,7 @@ uses
   YYSType_incl,
 {$ENDIF}
   yacclib_oo, SQL92Grammar_lexer, Classes, SQL92Grammar_parser_debug,
-  SysUtils, SQL92Nodes, Trackables, MemDB2Misc;
+  SysUtils, SQL92Data, SQL92Nodes, Trackables, MemDB2Misc;
 %}
 
 %classname SQL92GrammarParser
@@ -68,7 +68,6 @@ uses
 %classfunc  function GetIntervalStringType(S: string; out IST: TSQLSynIntervalStringType): boolean;
 %classfunc  function IsQualifiedNameText(S: string): boolean;
 %classfunc  procedure OptionalError(ErrType: TMemDBSQLErrorOption);
-%classfunc  function OptionalErrorString(ErrType: TMemDBSQLErrorOption): string;
 
 %{
 // space tab carriage_return line_feed no longer tokens.
@@ -374,16 +373,22 @@ uses
 --/h2
 */
 
-  regular_identifier : identifier_body          { $$.Text := UTF8ToString(Lexer.yytext);
+  /* Regular identifiers are case insensitive: SQL-92 treats one as the
+     delimited identifier of its upper case form. So $$.Text, and the
+     IdentName built from it here and in every rule that combines names,
+     is upper case. SqlText keeps the name as written. Only ASCII letters
+     can appear, so UpperCase is enough. */
+
+  regular_identifier : identifier_body          { $$.Text := UpperCase(UTF8ToString(Lexer.yytext));
                                                   $$.Obj := MakeClass(TSQLSynIdent);
                                                   $$.Obj.SNodeType := sntIdent;
                                                   with $$.Obj as TSQLSynIdent do
-                                                    begin IdentName := $$.Text; SqlText := $$.Text; end; }
-        |       non_reserved_keyword            { $$.Text := $1.Text;
+                                                    begin IdentName := $$.Text; SqlText := UTF8ToString(Lexer.yytext); end; }
+        |       non_reserved_keyword            { $$.Text := UpperCase($1.Text);
                                                   $$.Obj := MakeClass(TSQLSynIdent);
                                                   $$.Obj.SNodeType := sntIdent;
                                                   with $$.Obj as TSQLSynIdent do
-                                                    begin IdentName := $$.Text; SqlText := $$.Text; end; }
+                                                    begin IdentName := $$.Text; SqlText := $1.Text; end; }
         ;
 
   /* SQL-92 non-reserved words that the grammar uses as keywords somewhere,
@@ -5801,7 +5806,7 @@ The notation is written out longhand several times, instead;
 
   drop_assertion_statement :
                 _DROP _ASSERTION constraint_name
-                                                        { $$.Text := '';
+                                                        { (* $$.Text := '';
                                                           $$.Obj := MakeClass(TSqlSynDropEntity);
                                                           $$.Obj.SNodeType := sntStructural;
                                                           with $$.Obj as TSqlSynDropEntity do
@@ -5810,7 +5815,10 @@ The notation is written out longhand several times, instead;
                                                             DropType := codAssertion;
                                                             InsertTailChild($3.Obj);
                                                             Name := $3.Obj as TSqlSynIdent;
-                                                          end; }
+                                                          end; *)
+                                                          $$.Text := ''; $$.Obj := nil;
+                                                          //Assertion drops are an error.
+                                                          $3.Obj.Free; }
         ;
 
 /*
@@ -7110,36 +7118,9 @@ end;
 procedure Sql92GrammarParser.OptionalError(ErrType: TMemDBSQLErrorOption);
 begin
   if ErrType in ErrOptionSet then
-    yyerror(OptionalErrorString(ErrType))
+    yyerror(OptionalSQLErrorString(ErrType))
   else
-    yyinfo(OptionalErrorString(ErrType));
-end;
-
-function Sql92GrammarParser.OptionalErrorString(ErrType: TMemDBSQLErrorOption): string;
-begin
-  case ErrType of
-    seoErrorNatCharAsUtf8: result := 'National character string interpreted as plain UTF-8 string.';
-    seoErrorIgnoredCharSetSpecification: result := 'Character set specification ignored. Interpreting as UTF-8.';
-    seoErrorIgnoredCharSetDefinition: result := 'Character set definition in schema ignored.';
-    seoErrorIgnoredCharSetCreation: result := 'Create character set ignored.';
-    seoErrorIgnoredCharSetDrop: result := 'Drop character set ignored.';
-    seoErrorIgnoredTimeZoneInLiteral: result := 'Time zone ignored in timestamp string.';
-    seoErrorRepresentCharsAsStrings: result := 'Representing single chars as strings.';
-    seoErrorRepresentBitsAsStrings: result := 'Representing single bits as bit strings.';
-    seoErrorIgnoredCharLengthDecl: result := 'Character string type length declaration ignored.';
-    seoErrorIgnoredIntPrecision: result := 'Integer precision ignored in type.';
-    seoErrorIgnoredFPPrecision: result := 'Floating point precision ignored in type.';
-    seoErrorIgnoredTimestampPrecision: result := 'Timestamp precision ignored.';
-    seoErrorIgnoredTimePrecision: result := 'Time precision ignored.';
-    seoErrorIgnoredDateTimePrecision: result := 'Datetime field precision ignored.';
-    seoErrorIgnoredLeadFieldPrecision: result := 'Leading field precision ignored.';
-    seoErrorIgnoredFracSecondsPrecision: result := 'Fractional seconds precision ignored.';
-    seoErrorIgnoredArbitraryCheckConstraint: result := 'Arbitrary check constraint ignored (not yet supported).';
-    seoErrorIgnoredAssertionDefinition: result := 'Assertion definition ignored. (not yet supported)';
-  else
-    Assert(false);
-    result := 'Unknown error type.';
-  end;
+    yyinfo(OptionalSQLErrorString(ErrType));
 end;
 
 end.
