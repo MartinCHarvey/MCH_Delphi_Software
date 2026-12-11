@@ -256,6 +256,7 @@ type
     Defaults specified are more lenient than might be acceptable
     for a production system. }
   TMemDBSQLErrorOption = (
+    //Ignored at parse.
     seoErrorNatCharAsUtf8,
     seoErrorIgnoredCharSetSpecification,
     seoErrorIgnoredCharSetDefinition,
@@ -274,6 +275,7 @@ type
     seoErrorIgnoredFracSecondsPrecision,
     seoErrorIgnoredArbitraryCheckConstraint,
     seoErrorIgnoredAssertionDefinition
+    //Ignored during exec.
   );
 
   TMemDBSQLErrorOptionSet = set of TMemDBSqlErrorOption;
@@ -358,6 +360,8 @@ function CompareGuids(const OtherGuid, OwnGuid: TGUID): integer;
 
 procedure MemDBGeneralXlateExceptions(EClass: SysUtils.ExceptClass;
                               EMsg: string);
+
+function OptionalSQLErrorString(ErrType: TMemDBSQLErrorOption): string;
 
 //Optimization helper functions.
 type
@@ -911,6 +915,33 @@ begin
     if EClass = EMemDBException then
       raise EMemDbException.Create(EMsg);
     EClass := SysUtils.ExceptClass(EClass.ClassParent);
+  end;
+end;
+
+function OptionalSQLErrorString(ErrType: TMemDBSQLErrorOption): string;
+begin
+  case ErrType of
+    seoErrorNatCharAsUtf8: result := 'National character string interpreted as plain UTF-8 string.';
+    seoErrorIgnoredCharSetSpecification: result := 'Character set specification ignored. Interpreting as UTF-8.';
+    seoErrorIgnoredCharSetDefinition: result := 'Character set definition in schema ignored.';
+    seoErrorIgnoredCharSetCreation: result := 'Create character set ignored.';
+    seoErrorIgnoredCharSetDrop: result := 'Drop character set ignored.';
+    seoErrorIgnoredTimeZoneInLiteral: result := 'Time zone ignored in timestamp string.';
+    seoErrorRepresentCharsAsStrings: result := 'Representing single chars as strings.';
+    seoErrorRepresentBitsAsStrings: result := 'Representing single bits as bit strings.';
+    seoErrorIgnoredCharLengthDecl: result := 'Character string type length declaration ignored.';
+    seoErrorIgnoredIntPrecision: result := 'Integer precision ignored in type.';
+    seoErrorIgnoredFPPrecision: result := 'Floating point precision ignored in type.';
+    seoErrorIgnoredTimestampPrecision: result := 'Timestamp precision ignored.';
+    seoErrorIgnoredTimePrecision: result := 'Time precision ignored.';
+    seoErrorIgnoredDateTimePrecision: result := 'Datetime field precision ignored.';
+    seoErrorIgnoredLeadFieldPrecision: result := 'Leading field precision ignored.';
+    seoErrorIgnoredFracSecondsPrecision: result := 'Fractional seconds precision ignored.';
+    seoErrorIgnoredArbitraryCheckConstraint: result := 'Arbitrary check constraint ignored (not yet supported).';
+    seoErrorIgnoredAssertionDefinition: result := 'Assertion definition ignored. (not yet supported)';
+  else
+    Assert(false);
+    result := 'Unknown error type.';
   end;
 end;
 

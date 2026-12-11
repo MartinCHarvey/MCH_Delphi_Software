@@ -28,7 +28,8 @@ interface
 uses
   System.SysUtils, System.Types, System.UITypes, System.Rtti, System.Classes,
   System.Variants, System.Generics.Collections, FMX.Types, FMX.Controls, FMX.Forms, FMX.Dialogs,
-  FMX.StdCtrls, MemDB2, MemDB2Misc, FMX.Layouts, FMX.Memo, FMX.ListBox;
+  FMX.StdCtrls, MemDB2, MemDB2Misc, FMX.Layouts, FMX.Memo, FMX.ListBox,
+  FMX.Memo.Types, FMX.ScrollBox, FMX.Controls.Presentation;
 
 type
   TMainForm = class(TForm)

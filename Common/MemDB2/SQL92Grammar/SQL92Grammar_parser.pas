@@ -38,7 +38,7 @@ uses
   YYSType_incl,
 {$ENDIF}
   yacclib_oo, SQL92Grammar_lexer, Classes, SQL92Grammar_parser_debug,
-  SysUtils, SQL92Nodes, Trackables, MemDB2Misc;
+  SysUtils, SQL92Data, SQL92Nodes, Trackables, MemDB2Misc;
 
 // space tab carriage_return line_feed no longer tokens.
 const identifier_body = 257;
@@ -366,7 +366,6 @@ type
       function GetIntervalStringType(S: string; out IST: TSQLSynIntervalStringType): boolean;
       function IsQualifiedNameText(S: string): boolean;
       procedure OptionalError(ErrType: TMemDBSQLErrorOption);
-      function OptionalErrorString(ErrType: TMemDBSQLErrorOption): string;
 { oo_impl }
   end;
 
@@ -379,18 +378,18 @@ begin
   (* actions, in procedures yyaction_1 .. yyaction_n: *)
   case yyruleno of
    1 : begin
-         yyval.Text := UTF8ToString(Lexer.yytext);
+         yyval.Text := UpperCase(UTF8ToString(Lexer.yytext));
          yyval.Obj := MakeClass(TSQLSynIdent);
          yyval.Obj.SNodeType := sntIdent;
          with yyval.Obj as TSQLSynIdent do
-         begin IdentName := yyval.Text; SqlText := yyval.Text; end; 
+         begin IdentName := yyval.Text; SqlText := UTF8ToString(Lexer.yytext); end; 
        end;
    2 : begin
-         yyval.Text := yyv[yysp-0].Text;
+         yyval.Text := UpperCase(yyv[yysp-0].Text);
          yyval.Obj := MakeClass(TSQLSynIdent);
          yyval.Obj.SNodeType := sntIdent;
          with yyval.Obj as TSQLSynIdent do
-         begin IdentName := yyval.Text; SqlText := yyval.Text; end; 
+         begin IdentName := yyval.Text; SqlText := yyv[yysp-0].Text; end; 
        end;
    3 : begin
          yyval.Text := UTF8ToString(Lexer.yytext); yyval.Obj := nil; 
@@ -5515,7 +5514,7 @@ begin
          yyv[yysp-0].Obj.Free; 
        end;
  799 : begin
-         yyval.Text := '';
+         (* yyval.Text := '';
          yyval.Obj := MakeClass(TSqlSynDropEntity);
          yyval.Obj.SNodeType := sntStructural;
          with yyval.Obj as TSqlSynDropEntity do
@@ -5524,7 +5523,10 @@ begin
          DropType := codAssertion;
          InsertTailChild(yyv[yysp-0].Obj);
          Name := yyv[yysp-0].Obj as TSqlSynIdent;
-         end; 
+         end; *)
+         yyval.Text := ''; yyval.Obj := nil;
+         //Assertion drops are an error.
+         yyv[yysp-0].Obj.Free; 
        end;
  800 : begin
          yyval := yyv[yysp-0]; 
@@ -38724,36 +38726,9 @@ end;
 procedure Sql92GrammarParser.OptionalError(ErrType: TMemDBSQLErrorOption);
 begin
   if ErrType in ErrOptionSet then
-    yyerror(OptionalErrorString(ErrType))
+    yyerror(OptionalSQLErrorString(ErrType))
   else
-    yyinfo(OptionalErrorString(ErrType));
-end;
-
-function Sql92GrammarParser.OptionalErrorString(ErrType: TMemDBSQLErrorOption): string;
-begin
-  case ErrType of
-    seoErrorNatCharAsUtf8: result := 'National character string interpreted as plain UTF-8 string.';
-    seoErrorIgnoredCharSetSpecification: result := 'Character set specification ignored. Interpreting as UTF-8.';
-    seoErrorIgnoredCharSetDefinition: result := 'Character set definition in schema ignored.';
-    seoErrorIgnoredCharSetCreation: result := 'Create character set ignored.';
-    seoErrorIgnoredCharSetDrop: result := 'Drop character set ignored.';
-    seoErrorIgnoredTimeZoneInLiteral: result := 'Time zone ignored in timestamp string.';
-    seoErrorRepresentCharsAsStrings: result := 'Representing single chars as strings.';
-    seoErrorRepresentBitsAsStrings: result := 'Representing single bits as bit strings.';
-    seoErrorIgnoredCharLengthDecl: result := 'Character string type length declaration ignored.';
-    seoErrorIgnoredIntPrecision: result := 'Integer precision ignored in type.';
-    seoErrorIgnoredFPPrecision: result := 'Floating point precision ignored in type.';
-    seoErrorIgnoredTimestampPrecision: result := 'Timestamp precision ignored.';
-    seoErrorIgnoredTimePrecision: result := 'Time precision ignored.';
-    seoErrorIgnoredDateTimePrecision: result := 'Datetime field precision ignored.';
-    seoErrorIgnoredLeadFieldPrecision: result := 'Leading field precision ignored.';
-    seoErrorIgnoredFracSecondsPrecision: result := 'Fractional seconds precision ignored.';
-    seoErrorIgnoredArbitraryCheckConstraint: result := 'Arbitrary check constraint ignored (not yet supported).';
-    seoErrorIgnoredAssertionDefinition: result := 'Assertion definition ignored. (not yet supported)';
-  else
-    Assert(false);
-    result := 'Unknown error type.';
-  end;
+    yyinfo(OptionalSQLErrorString(ErrType));
 end;
 
 end.

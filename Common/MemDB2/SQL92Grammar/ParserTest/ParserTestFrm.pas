@@ -28,7 +28,8 @@ interface
 uses
   System.SysUtils, System.Types, System.UITypes, System.Rtti, System.Classes,
   System.Variants, FMX.Types, FMX.Controls, FMX.Forms, FMX.Dialogs,
-  FMX.StdCtrls, FMX.Layouts, FMX.Memo, FMX.TreeView, SQL92Nodes;
+  FMX.StdCtrls, FMX.Layouts, FMX.Memo, FMX.TreeView, SQL92Nodes, FMX.Memo.Types,
+  FMX.ScrollBox, FMX.Controls.Presentation;
 
 type
   TForm1 = class(TForm)

@@ -30,7 +30,7 @@ uses
   System.SysUtils, System.Types, System.UITypes, System.Rtti, System.Classes,
   System.Variants, FMX.Types, FMX.Controls, FMX.Forms, FMX.Dialogs,
   FMX.StdCtrls, FMX.Layouts, FMX.Memo, MemDB2, MemDB2Api, MemDB2Misc,
-  MemDB2Buffered;
+  MemDB2Buffered, FMX.Memo.Types, FMX.Controls.Presentation, FMX.ScrollBox;
 
 type
   //Outcome expected from a test transaction.
@@ -328,6 +328,7 @@ begin
   //This form is for SQL work, so open in SQL NULL mode. The main form
   //re-opens the DB in compatibility mode when this form closes.
   StartOpts.Compat.SQLHandleNulls := true;
+  StartOpts.Compat.SQLErrorOptions := []; //No errors, all warnings.
   FDB := TMemDB.Create;
   FDB.InitDB(StartOpts);
   LogTimeIncr('DB re-started...');
@@ -451,6 +452,7 @@ begin
   StartOpts := DefaultStartupOpts;
   StartOpts.RootLocation := DB_LOCATION;
   StartOpts.Compat.SQLHandleNulls := SQLNulls;
+  StartOpts.Compat.SQLErrorOptions := []; //No errors, all warnings.
   FDB.InitDB(StartOpts);
   FSession := FDB.StartSession;
   if DoCheckpoint then
