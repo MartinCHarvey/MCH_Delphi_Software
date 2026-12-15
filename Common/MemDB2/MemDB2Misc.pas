@@ -176,7 +176,8 @@ type
                  APITableMetadata,
                  APITableData,
                  APIForeignKey,
-                 APISQL);
+                 APISQL,
+                 APITablePtrAccess);
 
   TMDBIsoStrings = array[TMDBIsolationLevel] of string;
   TMDBABSelTypeStrings = array[TABSelType] of string;

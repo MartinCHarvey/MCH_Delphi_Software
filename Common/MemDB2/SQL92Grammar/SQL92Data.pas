@@ -32,7 +32,8 @@ uses
 {$ENDIF}
   Reffed,
   SysUtils,
-  Classes;
+  Classes,
+  MemDB2API, MemDB2Streamable, MemDB2Buffered;
 
 type
   ESQLSynException = class(Exception)
@@ -58,7 +59,8 @@ type
 
   TSqlEvalMode = (
     sevDefault, //Whatever you'd normally expect: Statement execution, Expression evaluation.
-    sevResolveCatalogObjects
+    sevResolveCatalogObjects,
+    sevSelectListDetermineColumns
   );
   //NIL eval context implies default execution mode.
 
@@ -66,15 +68,19 @@ type
     epmSchemaBasedName
   );
 
+  TSqlSymTab = class;
+  TSqlVal = class;
+  TSqlValList = array of TSqlVal;
+  TSqlSymEntry = class;
+
   TSqlEvalContextRec = record
-    //TODO - Silly things like strings
-  case FEvalMode: TSqlEvalMode of
-    sevDefault: ();
-    sevResolveCatalogObjects: ();
-//    sevPopulateSymTab: (
-//      EPMMode: TSqlEvalPopulateMode;
-//    );
-    //TODO - Other cases.
+    EvalMode: TSqlEvalMode;
+    StmtLocalSymTab: TSqlSymTab;
+    StmtInputs: TSqlValList;
+    StmtResult: TSqlVal;
+    //Used when resolving catalog names to overcome
+    //schema / ctalog etc lookup ambiguities.
+    ResolvedSymEnt: TSqlSymEntry;
   end;
 
 {$IFDEF USE_TRACKABLES}
@@ -82,10 +88,10 @@ type
 {$ELSE}
   TSqlEvalContext = class
 {$ENDIF}
-  private
-    FEvalMode: TSqlEvalMode;
   public
-    property EvalMode: TSqlEvalMode read FEvalMode write FEvalMode;
+    ContextRec: TSqlEvalContextRec;
+    //Destructor does not need to release anything,
+    //EvalContext does not own any objects, unlike symtabs.
   end;
 
   //Expect some level of coercion allowed between literal types, and
@@ -148,7 +154,11 @@ type
     property ValType: TSqlGeneralType read GetValType write SetValType;
   end;
 
-  TSqlValList = array of TSqlVal;
+  //The way I am doing relations here is pretty "dumb-ass" and
+  //simple, ie, explicitly represented. It's more important at the moment
+  //to have something that works, albeit slowly, rather than
+  //have the worlds most complicated nested-iterator structure which
+  //then proves to be a nightmare to debug.
 
   TSqlRelationResolve = (
     srrCalculated,
@@ -158,38 +168,75 @@ type
 
   TSqlRelationColDef = record
     Name: string;
+    BaseFieldName: string; //Only srrBaseTableField: MemDB2 has both name and col offset.
     case Resolve: TSqlRelationResolve of
-    srrBaseTableField : ();
-    srrContainedCol: ();
-    srrCalculated: ();
+    srrBaseTableField : (
+      BaseFieldOffset: integer; );
+    srrContainedCol: (
+      ContainedRelationOffset: integer;
+      ContainedColOffset: integer; );
+        //RowIdx := FContainedRows[InIdx].RowIndexes[ContainedRelationOffset];
+        //ContainedRelations[ContainedRelationOffset]
+        //".Rows[RowIdx][ContainedColOffset]" ...
+    srrCalculated: (
+      CalcColOffset: integer; ); //FCalculatedRows[RowIdx].RowStruct.Vals[ColOffset];
   end;
   TSqlRelationColDefs = array of TSQLRelationColDef;
 
+  TSQLCalcRowStruct = record
+    Vals: TSqlValList;  // Values, one per field.
+  end;
+  PSQLCalcRowStruct = ^TSqlCalcRowStruct;
 
+  TSqlContainedRowStruct = record
+    RowIndexes: array of integer; //Row mapping, one per contained relation.
+  end;
+  PSQLContainedRowStruct = ^TSQLContainedRowStruct;
+
+  PSqlBaseRowStruct = TMemStreamableList;
 
 {$IFDEF USE_TRACKABLES}
   TSqlRelation = class(TTrackedReffed)
 {$ELSE}
   TSqlRelation = class(TReffed)
 {$ENDIF}
-  private
+  protected
     FColDefs: TSqlRelationColDefs;
     FContainedRelations: TSqlValList;
-    FCalculatedRows: TList;
-    FContainedRows: TList;
-    FBaseTableRows: TList;
-  protected
-   function GetRowCount: integer;
-   function GetColCount: integer;
+    FCalculatedRows: TList; //TSQLCalcRowStruct
+    FContainedRows: TList; //TSqlContainedRowStruct
+    FBaseTableRows: TList; //TSqlBaseRowStruct
+
+    function GetRowCount: integer;
+    function GetColCount: integer;
+    function GetColumn(i: integer): TSqlRelationColDef;
+
+{  TODO - perhaps inefficient, and selects / joins generally operate on rows?
+   function GetCell(Row, Col: integer): TSqlVal; overload;
+   function GetCell(Row, Col: string): TSqlVal; overload;
+   procedure SetCell(Row, Col: integer; Cell: TSqlVal); overload;
+   procedure SetCell(Row, Col: string; Cell: TSqlVal); overload;
+}
   public
+    constructor Create;
+    destructor Destroy; override;
+
     function CanCoerceToVal: boolean;
     function CoercedVal: TSqlVal;
     class function FromVal(Val: TSqlVal): TSqlRelation;
 
-    class function TableIdentToRelation(TableName: string): TSqlRelation;
-    class function RenamedColumns(V: TSqlRelation; Cols: TStringList): TSqlRelation;
+    class function TableIdentToRelation(T: TObject; TableName: string): TSqlRelation;
+    class function RenamedColumns(V: TSqlVal; Cols: TStringList): TSqlVal;
+
     property RowCount: integer read GetRowCount;
     property ColCount: integer read GetColCount;
+
+    function ColumnByName(Name: string; var i: integer): boolean;
+    property Columns[i: integer]:TSqlRelationColDef read GetColumn;
+{  TODO - perhaps inefficient, and selects / joins generally operate on rows?
+    property Cells[Row: integer; Col: integer] read GetCell write SetCell;
+    property Cells[Row: integer; Col: string] read GetCell write SetCell;
+}
   end;
 
 
@@ -200,7 +247,8 @@ type
   //TODO - Some of these are catalog objects, and some arent ...
   TSqlSymTabType = (stttTopLevel,
                     stttSchema,
-                    stttModule);
+                    stttModule,
+                    stttQueryLocal);
                     //TODO - Temporary / query bound SymTabs.
 
   TSqlSymEntryType = (
@@ -214,7 +262,7 @@ type
                     sttColRef,
                     //Correlations for existing objects
                     sttValCorrelation, //Some value given a name
-                    sttColRefCorrelation //TODO.
+                    sttColRefCorrelation //TODO - remove?
 
                     //TODO - these are a bit more tricky.
                     //sttLocalConstraint,
@@ -234,7 +282,8 @@ type
   private
     FName: string;
     FEntryType: TSqlSymEntryType;
-    FContainerTab, FTab, FVal: TReffed;
+    FContainerTab, FTab: TReffed;
+    FVal: TSqlVal;
     FNode: TObject;
   public
     destructor Destroy; override;
@@ -242,8 +291,8 @@ type
     property Name: string read FName;
     property EntryType: TSqlSymEntryType read FEntryType;
     property ContainerTab: TReffed read FContainerTab;
-    property Tab: TReffed read FTab;
-    property Val: TReffed read FVal;
+    property Tab: TReffed read FTab write FTab;
+    property Val: TSQLVal read FVal write FVal;
     property Node: TObject read FNode;
   end;
 
@@ -252,8 +301,6 @@ type
 
   //TODO - Bit more thinking on when we can have SymTab with node or
   //node without SymTab.
-
-  TSqlSymTab = class;
 
   TLookupMethod = reference to function (ST: TSqlSymTab; Name: string): TSqlSymEntry;
 
@@ -309,6 +356,16 @@ type
     property ParentTab: TSqlSymTab read FParentTab write FParentTab;
   end;
 
+  TMemAPITablePtrAccess = class(TMemAPITidLocalHinted)
+  private
+    FCursor: TMemDBCursor;
+  protected
+    function FirstRowFields: TMemStreamableList;
+    function NextRowFields: TMemStreamableList;
+  public
+    destructor Destroy; override;
+  end;
+
 const
   S_SYMTAB_DUP_NAME = 'Symbol table insert: duplicate name';
   S_SYMTAB_CONFLICTS_WITH = ' conflicts with existing ';
@@ -324,27 +381,37 @@ const
                     );
 
   procedure AppendVal(var L: TSqlValList; V: TSqlVal);
-  procedure ClearList(var L: TSqlValList);
+  procedure ClearValList(var L: TSqlValList);
+  function InValListI(const L: TSqlValList; V: TSqlVal; var Idx: integer): boolean;
+  function InValList(const L: TSqlValList; V: TSqlVal): boolean;
 
   function NullOrDefaultEval(C: TSqlEvalContext): boolean;
 
 implementation
 
 uses
-  Sql92Nodes;
+  Sql92Nodes, MemDB2Misc, MemDB2;
 
 const
   S_SYMTAB_NOT_FOUND = 'Symbol table delete: not found';
   S_SYMTAB_ZLEN_NAME = 'Symbol for insert, delete or lookup is empty';
+  S_SYMTAB_INS_QUAL_NAME = 'Symbol table insert: Qualified names not allowed.';
   S_SYMTAB_MAKE_QUAL_VIA_ANON_SYMTAB = 'Attempt to make a qualified name via an anonymous symtab';
   S_SYMTAB_NEED_UNQUALIFIED_NAME = 'Need unqualified name for qualified resolution: ';
   S_VALUE_NOT_A_RELATION = 'SQLValue not a relation';
+  S_NO_FIELD_INFO_BUILDING_RELATION = 'No field info building SQL relation: ';
+  S_FIELD_NAME_BUILDING_RELATION = 'Bad field name building relation: ';
+  S_COL_DEF_OOR = 'Column definition index out of range.';
+  S_CONTEXT_REC_WRONG_MODE = 'SQL evaluation context, wrong mode.';
+  S_RENAME_COLS_NULL_INPUT = 'Rename columns: null input.';
+  S_RENAME_COLS_INCONSISTENT_COUNT = 'Rename columns: inconsitent column count';
+  S_RENAME_BAD_COL_NAME = 'Rename columns: bad column name';
 
 { Misc functions }
 
 function NullOrDefaultEval(C: TSqlEvalContext): boolean;
 begin
-  result := (not Assigned(C)) or (C.EvalMode = sevDefault);
+  result := (not Assigned(C)) or (C.ContextRec.EvalMode = sevDefault);
 end;
 
 procedure AppendVal(var L: TSqlValList; V: TSqlVal);
@@ -356,13 +423,37 @@ begin
   L[i] := V;
 end;
 
-procedure ClearList(var L: TSqlValList);
+procedure ClearValList(var L: TSqlValList);
 var
   i: integer;
 begin
   for i := Low(L) to High(L) do
     L[i].Release;
   SetLength(L, 0);
+end;
+
+function InValListI(const L: TSqlValList; V: TSqlVal; var Idx: integer): boolean;
+var
+  i: integer;
+begin
+  for i := Low(L) to High(L) do
+  begin
+    if L[i] = V then
+    begin
+      Idx := i;
+      result := true;
+      exit;
+    end;
+  end;
+  Idx := -1;
+  result := false;
+end;
+
+function InValList(const L: TSqlValList; V: TSqlVal): boolean;
+var
+  tmp: integer;
+begin
+  result := InValListI(L, V, tmp);
 end;
 
 { ESQLSynException }
@@ -420,13 +511,16 @@ var
 begin
   if Length(Name) = 0 then
     raise ESqlSynException.Create(S_SYMTAB_ZLEN_NAME);
+  if Pos('.', Name) > 0 then
+    raise ESqlSynException.Create(S_SYMTAB_INS_QUAL_NAME);
   Ent := Lookup(Name);
   if Assigned(Ent) then
   begin
-    raise ESQLSynException.Create(S_SYMTAB_DUP_NAME + Name + ' ' +
+    raise ESQLSynException.CreateCtxt(S_SYMTAB_DUP_NAME + Name + ' ' +
                             EntryTypeStr[EntryType] +
                             S_SYMTAB_CONFLICTS_WITH +
-                            EntryTypeStr[Ent.EntryType]);
+                            EntryTypeStr[Ent.EntryType],
+                            Node, nil);
   end;
 
   Ent := TSqlSymEntry.Create;
@@ -435,7 +529,7 @@ begin
   Ent.FContainerTab := self;
   Ent.FTab := Tab.AddRef;
   Ent.FNode := Node;
-  Ent.FVal := Val.AddRef;
+  Ent.FVal := Val.AddRef as TSqlVal;
   FSyms.AddObject(Name, Ent);
 end;
 
@@ -624,6 +718,95 @@ end;
 
 { TSqlRelation }
 
+{
+    FColDefs: TSqlRelationColDefs;
+    FContainedRelations: TSqlValList;
+
+    FCalculatedRows: TList; //TSQLCalcRowStruct
+    FContainedRows: TList; //TSqlContainedRowStruct
+    FBaseTableRows: TList; //TSqlBaseRowStruct
+
+  TSQLCalcRowStruct = record
+    Vals: TSqlValList;  // Values, one per field.
+  end;
+  PSQLCalcRowStruct = ^TSqlCalcRowStruct;
+
+  TSqlContainedRowStruct = record
+    RowIndexes: array of integer; //Row mapping, one per contained relation.
+  end;
+  PSQLContainedRowStruct = ^TSQLContainedRowStruct;
+
+  PSqlBaseRowStruct = TReffedList;
+
+}
+
+constructor TSqlRelation.Create;
+begin
+  inherited;
+  FCalculatedRows := TList.Create;
+  FContainedRows := TList.Create;
+  FBaseTableRows := TList.Create;
+end;
+
+destructor TSqlRelation.Destroy;
+var
+  i: integer;
+  PCalc: PSQLCalcRowStruct;
+  PContained: PSQLContainedRowStruct;
+  PBase: PSqlBaseRowStruct;
+begin
+  SetLength(FColDefs, 0);
+  ClearValList(FContainedRelations);
+  for i := 0 to Pred(FCalculatedRows.Count) do
+  begin
+    PCalc := FCalculatedRows[i];
+    ClearValList(PCalc.Vals);
+    Dispose(PCalc);
+  end;
+  FCalculatedRows.Free;
+  for i := 0 to Pred(FContainedRows.Count) do
+  begin
+    PContained := FContainedRows[i];
+    SetLength(PContained.RowIndexes, 0);
+    Dispose(PContained);
+  end;
+  FContainedRows.Free;
+  for i := 0 to Pred(FBaseTableRows.Count) do
+  begin
+    PBase := FBaseTableRows[i];
+    PBase.Release;
+  end;
+  FBaseTableRows.Free;
+  inherited;
+end;
+
+function TSqlRelation.GetRowCount: integer;
+begin
+  result := 0;
+  Assert((result = 0) or (FCalculatedRows.Count = 0) or (FCalculatedRows.Count = result));
+  if FCalculatedRows.Count > result then
+    result := FCalculatedRows.Count;
+  Assert((result = 0) or (FContainedRows.Count = 0) or (FContainedRows.Count = result));
+  if FContainedRows.Count > result then
+    result := FContainedRows.Count;
+  Assert((result = 0) or (FBaseTableRows.Count = 0) or (FBaseTableRows.Count = result));
+  if FBaseTableRows.Count > result then
+    result := FBaseTableRows.Count;
+end;
+
+function TSqlRelation.GetColCount: integer;
+begin
+  result := Length(FColDefs);
+end;
+
+function TSqlRelation.GetColumn(i: integer): TSqlRelationColDef;
+begin
+  if (i >= 0) and (i < Length(FColDefs)) then
+    result := FColDefs[i]
+  else
+    raise ESQLSynInternalException.Create(S_COL_DEF_OOR);
+end;
+
 function TSqlRelation.CanCoerceToVal: boolean;
 begin
   Assert(false);
@@ -642,28 +825,167 @@ begin
   //TODO - write this.
 end;
 
-class function TSqlRelation.TableIdentToRelation(TableName: string): TSqlRelation;
+
+class function TSqlRelation.TableIdentToRelation(T: TObject; TableName: string): TSqlRelation;
+
+  procedure SetupTableMeta(TblMeta: TMemAPITableMetadata);
+  var
+    INames: TStringList;
+    i: integer;
+    FT: TMDBFieldType;
+  begin
+    INames := TblMeta.GetIndexNames;
+    try
+      SetLength(result.FColDefs, INames.Count);
+      for i := 0 to Pred(INames.Count) do
+      begin
+        if Pos('.', INames[i]) > 0 then
+          raise ESqlSynException.CreateCtxt(S_FIELD_NAME_BUILDING_RELATION + INames[i], nil, nil);
+        //TODO - Other field name checks when building field name.
+        if not TblMeta.FieldInfo(INames[i], FT) then
+          raise ESQLSynException.CreateCtxt(S_NO_FIELD_INFO_BUILDING_RELATION + INames[i], nil, nil);
+        result.FColDefs[i].BaseFieldName := INames[i];
+        result.FColDefs[i].Name := UpperCase(INames[i]);
+        result.FColDefs[i].Resolve := srrBaseTableField;
+        result.FColDefs[i].BaseFieldOffset := i;
+        //TODO - No inherent type info in the col definition?
+      end;
+    finally
+      INames.Free;
+    end;
+  end;
+
+  procedure SetupTableData(TblData: TMemAPITablePtrAccess);
+  var
+    RowFields: PSqlBaseRowStruct;
+  begin
+    RowFields := TblData.FirstRowFields;
+    while Assigned(RowFields) do
+    begin
+      result.FBaseTableRows.Add(RowFields.AddRef);
+      RowFields := TblData.NextRowFields;
+    end;
+  end;
+
+var
+  DBAPI: TMemAPIDatabase;
+  TblMeta: TMemAPITableMetadata;
+  TblData: TMemAPITablePtrAccess;
+  Tr: TMemDBTransaction;
+
 begin
-  Assert(false);
-  //TODO - write this.
+  Tr := T as TMemDBTransaction;
+  result := TSqlRelation.Create;
+  try
+    DBAPI := Tr.GetAPI;
+    try
+      TblMeta := DBAPI.GetAPIObjectFromEntity(TableName, APITableMetadata, true) as TMemAPITableMetadata;
+      try
+        SetupTableMeta(TblMeta);
+      finally
+        TblMeta.Free;
+      end;
+      TblData := DBAPI.GetAPiObjectFromEntity(tableName, APITablePtrAccess, true) as TMemAPITablePtrAccess;
+      try
+        SetupTableData(TblData);
+      finally
+        TblData.Free;
+      end;
+    finally
+      DBAPI.Free;
+    end;
+  except
+    Result.Release;
+    raise;
+  end;
 end;
 
-class function TSqlRelation.RenamedColumns(V: TSqlRelation; Cols: TStringList): TSqlRelation;
+class function TSqlRelation.RenamedColumns(V: TSqlVal; Cols: TStringList): TSqlVal;
+var
+  i: integer;
+  Rel, ResRel: TSqlRelation;
+  RowMap: PSQLContainedRowStruct;
 begin
-  Assert(false);
-  //TODO - write this.
+  if (not Assigned(V)) or (not Assigned(Cols)) then
+    raise ESQLSynInternalException.Create(S_RENAME_COLS_NULL_INPUT);
+  Rel := V.VToR(V);
+  if Cols.Count <> Length(Rel.FColDefs) then
+    raise ESQLSynInternalException.Create(S_RENAME_COLS_INCONSISTENT_COUNT);
+  for i := 0 to Pred(Cols.Count) do
+  begin
+    if (Length(Cols[i]) = 0) or (Pos('.', Cols[i]) > 0) then
+      raise ESqlSynException.Create(S_RENAME_BAD_COL_NAME);
+  end;
+  ResRel := TSqlRelation.Create;
+  try
+    SetLength(ResRel.FColDefs, Cols.Count);
+    SetLength(ResRel.FContainedRelations, 1);
+    ResRel.FContainedRelations[0] := V.AddRef as TSqlVal;
+    for i := 0 to Pred(Cols.Count) do
+    begin
+      ResRel.FColDefs[i].Name := Cols[i];
+      ResRel.FColDefs[i].BaseFieldName := '';
+      ResRel.FColDefs[i].Resolve := TSqlRelationResolve.srrContainedCol;
+      ResRel.FColDefs[i].ContainedRelationOffset := 0;
+      ResRel.FColDefs[i].ContainedColOffset := i;
+    end;
+    //1:1 linear row mapping.
+    for i := 0 to Pred(Rel.RowCount) do
+    begin
+      New(RowMap);
+      SetLength(RowMap.RowIndexes, 1);
+      RowMap.RowIndexes[0] := i;
+      ResRel.FContainedRows.Add(RowMap);
+    end;
+    result := TSqlVal.MakeFromRelation(ResRel);
+  except
+    ResRel.Release;
+    raise;
+  end;
 end;
 
-function TSqlRelation.GetRowCount: integer;
+function TSqlRelation.ColumnByName(Name: string; var i: integer): boolean;
+var
+  idx: integer;
 begin
-  Assert(false);
-  //TODO - write this.
+  for idx := Low(FColDefs) to High(FColDefs) do
+    if FColDefs[i].Name = Name then
+    begin
+      i := idx;
+      result := true;
+      exit;
+    end;
+  result := false;
+  idx := -1;
 end;
 
-function TSqlRelation.GetColCount: integer;
+
+{ TMemAPITablePtrAccess }
+
+function TMemAPITablePtrAccess.FirstRowFields: TMemStreamableList;
 begin
-  Assert(false);
-  //TODO - write this.
+  if Assigned(FCursor) then
+    FreeAndNil(FCursor);
+  FCursor := Table.API_DataLocate(FAssociatedTransaction, FTidLocalHint, FCursor, ptFirst, '');
+  if Assigned(FCursor) then
+    result := Table.API_DataRawFieldList(FAssociatedTransaction, FTidLocalHint, FCursor)
+  else
+    result := nil;
+end;
+
+function TMemAPITablePtrAccess.NextRowFields: TMemStreamableList;
+begin
+  FCursor := Table.API_DataLocate(FAssociatedTransaction, FTidLocalHint, FCursor, ptNext, '');
+  if Assigned(FCursor) then
+    result := Table.API_DataRawFieldList(FAssociatedTransaction, FTidLocalHint, FCursor)
+  else
+    result := nil;
+end;
+
+destructor TMemAPITablePtrAccess.Destroy;
+begin
+  FCursor.Free;
+  inherited;
 end;
 
 end.

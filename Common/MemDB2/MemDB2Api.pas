@@ -119,13 +119,17 @@ type
     function GetIndexNames: TStringList;
   end;
 
-  TMemAPITableData = class(TMemAPITable)
+  TMemAPITidLocalHinted = class(TMemAPITable)
+  protected
+    FTidLocalHint: TTidLocal;
+  end;
+
+  TMemAPITableData = class(TMemAPITidLocalHinted)
   private
     FCursor: TMemDBCursor;
     FAdding: boolean;
     FFieldList: TMemStreamableList;
     FFieldListDirty: boolean;
-    FTidLocalHint: TTidLocal;
   protected
     procedure DiscardInternal;
   public
@@ -260,6 +264,10 @@ type
                              Cursor: TMemDBCursor;
                              FieldList: TMemStreamableList);
 
+    function API_DataRawFieldList(T:TObject;
+                             TidLocalHint: TTidLocal;
+                             Cursor: TMemDBCursor): TMemStreamableList;
+
     procedure API_DataInitRowForAppend(T: TObject;
                                       TidLocalHint: TTidLocal;
                                       Cursor: TMemDBCursor;
@@ -313,7 +321,7 @@ implementation
 
 uses
   MemDB2, SysUtils, IoUtils, BufferedFileStream, Math, NullStream,
-  LockAbstractions, MemDB2SQLApi;
+  LockAbstractions, MemDB2SQLApi, SQL92Data;
 
 const
   S_API_POST_OR_DISCARD_BEFORE_NAVIGATING =
@@ -1404,9 +1412,9 @@ begin
       result := Entity.Interfaced.GetTransactedAPIObject(Tr, API, RaiseIfNoApiOrEntity);
       if Assigned(result) then
       begin
-        if (result is TMemAPITableData) then
+        if (result is TMemAPITidLocalHinted) then
         begin
-          (result as TMemAPITableData).FTidLocalHint
+          (result as TMemAPITidLocalHinted).FTidLocalHint
             := (Entity as TMemDBTablePersistent).GetOptTidLocal(Tr.Tid);
         end;
         (FParentMemDB as TMemDB).CustomiseAPIObject(result);
@@ -1777,6 +1785,7 @@ begin
       case ID of
         APITableMetadata: result := TMemAPITableMetadata.Create;
         APITableData: result := TMemAPITableData.Create;
+        APITablePtrAccess: result := TMemAPITablePtrAccess.Create;
       end;
     end;
   end;
@@ -1965,6 +1974,26 @@ begin
   FieldList.DeepAssign(RowFields);
 end;
 
+function TMemDBTable.API_DataRawFieldList(T:TObject;
+                         TidLocalHint: TTidLocal;
+                         Cursor: TMemDBCursor): TMemStreamableList;
+var
+  Tr: TMemDbTransaction;
+  AllFieldDefs: TMemStreamableList;
+  bufSel: TABSelType;
+begin
+  Tr := T as TMemDBTransaction;
+  Assert(Tr.Tid = TidLocalHint.Tid);
+  if not Assigned(Cursor) then
+    raise EMemDBInternalException.Create(S_API_INTERNAL_READING_ROW);
+  AllFieldDefs := TidLocalHint.META_CurFieldDefList;
+
+  if not Cursor.Row.CheckFormatAgainstMetaDefs(Tr.Tid, abLatest, AllFieldDefs, pinEvolve) then
+    raise EMemDBConcurrencyException.Create(S_TABLE_FORMAT_CONCURRENTLY_CHANGED);
+    //Might get raised if buggy format, but normally only concurrency.
+  result := Cursor.Row.GetPinLatest(Tr.Tid, bufSel, pinEvolve) as TMemStreamableList;
+  //Leave caller to add-ref as required.
+end;
 
 procedure TMemDBTable.API_DataInitRowForAppend(T: TObject;
                                   TidLocalHint: TTidLocal;
