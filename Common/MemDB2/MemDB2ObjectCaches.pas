@@ -67,7 +67,6 @@ const
 
 var
   CacheBlocks: array[0..CACHE_STRIPES - 1] of TMemDBCacheBlock;
-  i: integer;
 
 { Objects are cached in CACHE_STRIPES blocks, so that concurrent transactions
   mostly use different list heads. The block is chosen by a hash of the
@@ -118,11 +117,24 @@ begin
   inherited;
 end;
 
-
-initialization
+procedure InitStripes;
+var
+  i: integer;
+begin
   for i := 0 to CACHE_STRIPES - 1 do
     CacheBlocks[i] := TMemDBCacheBlock.Create;
-finalization
+end;
+
+procedure FiniStripes;
+var
+  i: integer;
+begin
   for i := 0 to CACHE_STRIPES - 1 do
     CacheBlocks[i].Free;
+end;
+
+initialization
+  InitStripes;
+finalization
+  FiniStripes;
 end.

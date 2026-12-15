@@ -33,8 +33,12 @@ uses CommonNodes, SysUtils, Trackables, SQL92Data, MemDB2Misc, MemDB2,
   I don't yet know how the various subsystems / structures will pan out,
   so, I'm just trying to keep things with a minimum of compexity to start
   with. i.e. we have enumerated types for "what sort of", when we
-  expect class overrides / specialisation may handle that later on. }
+  expect class overrides / specialisation may handle that later on.
 
+  The way I am doing things here is pretty "dumb-ass" and
+  simple, It's more important at the moment to have something that works,
+  albeit slowly, rather than have the worlds most complicated query
+  optimiser which then proves to be a nightmare to debug.}
 
 //Yes, we want RTTI for this unit.
 {$IFOPT M+}
@@ -332,7 +336,7 @@ type
     FLocalName: boolean;
   public
     function TreeAsText: string; override;
-    function Eval(Ctxt: TSqlEvalContext): TSqlVal; virtual;
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
   published
     //The name as written: delimited parts keep their quotes.
     property SqlText: string read FSqlText write FSqlText;
@@ -485,6 +489,8 @@ type
     function GetSymTab: TSqlSymTab; override;
     procedure SetSymTab(Tab: TSqlSymTab); override;
   public
+    function GetActiveTransaction: TMemDBTransaction;
+
     constructor Create; override;
     constructor CreateWithTracker(Tracker: TTracker); override;
     destructor Destroy; override;
@@ -817,7 +823,7 @@ type
   public
     function ExprText: string; override;
   published
-    //CORRESPONDING given (Corresponding holds the BY list, if any).
+    //For ExprText, CORRESPONDING given (Corresponding holds the BY list, if any).
     property CorrespondingSpec: boolean read FCorrespondingSpec write FCorrespondingSpec;
     property Left: TSqlSynExpr read FLeft write FLeft;
     property Right: TSqlSynExpr read FRight write FRight;
@@ -830,6 +836,7 @@ type
     FWildcard: boolean;
   public
     function TreeAsText: string; override;
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
   published
       property Wildcard: boolean read FWildcard write FWildcard;
   end;
@@ -844,6 +851,11 @@ type
     FWhere: TSqlSynExpr;
     FGroupBy: TSqlSynList;
     FHaving: TSqlSynExpr;
+
+    FEvalLocalSymTab: TSqlSymTab;
+  protected
+    function GetSymTab: TSqlSymTab; override;
+//    procedure SetSymTab(Tab: TSqlSymTab); virtual;
   public
     function SelectHeadSql: string;
     function TableExprSql: string;
@@ -878,6 +890,7 @@ type
     FAsClause: TSqlSynIdent;
   public
     function TreeAsText: string; override;
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
   published
     property Expr: TSqlSynExpr read FExpr write FExpr;
     property AsClause: TSqlSynIdent read FAsClause write FAsClause;
@@ -1881,6 +1894,11 @@ implementation
 uses
   DLList, TypInfo, MemDB2Api;
 
+type
+  TSqlRelationInternals = class(TSqlRelation)
+  protected
+  end;
+
 const
   S_INSERTING_NIL_CHILD = 'Trying to insert a NIL node into tree structure.';
   S_INTERNAL_NODE = 'AST contains compiler internal nodes. Should have been removed by now.';
@@ -1908,7 +1926,25 @@ const
   S_NO_SYMTAB_FOR_THIS_NODE = 'No symtab for this node';
   S_UNRESOLVED_IDENT = 'Unresolved identifier: ';
   S_IDENT_WRONG_TYPE = 'Identifier wrong type: ';
+  S_IDENT_BAD_COL_SYMTAB = 'Local column resolution: Bad symtab.';
+  S_IDENT_BAD_COLREF = 'Local column resolution: Bad column reference.';
+  S_IDENT_COLREF_INTERNAL = 'Local column resolution: Internal error.';
   S_CORRELATION_UNKNOWN_MODE = 'Correlation: unknown eval mode';
+  S_NO_CORRELATION_NAME = 'Correlation: No name.';
+  S_BAD_CORRELATION_NAME = 'Bad correlation name: ';
+  S_NO_CORRELATION_SYMTAB = 'Correlation: no symtab.';
+  S_BAD_CORRELATION_SYMTAB = 'Correlation: bad symtab.';
+  S_CORRELATION_BAD_COL = 'Correlation: Bad column name.';
+  S_IDENT_WRAPPER_UNKNOWN_MODE = 'Ident wrapper: unknown mode';
+  S_IDENT_WRAPPER_NO_SYMTAB = 'Ident wrapper: No symtab';
+  S_IDENT_WRAPPER_BAD_SYMTAB = 'Ident wrapper: Bad symtab';
+  S_SELECT_SYMTAB_LOOKUP_FAILED = 'Select statement: Internal symtab lookup failed.';
+  S_SELECT_SYMTAB_BUILD_INTERNAL = 'Select statement: Internal symtab build error.';
+  S_SELECT_LIST_UNKNOWN_MODE = 'Select list: unknown mode.';
+  S_SELECT_LIST_BAD_NODE_TYPE = 'Select list: Unknown node type.';
+  S_SELECT_LIST_UNKNOWN_RNAME = 'Select list: Unknown relation name.';
+  S_SELECT_LIST_INTERNAL = 'Select list: internal resolve error.';
+  S_DERIVED_COLUMN_UNKNOWN_MODE = 'Derived column: Unknown mode.';
 
 function SymbolNameToString(const SymName: TSymbolName): string;
 begin
@@ -2604,9 +2640,46 @@ begin
   result := NodeSql(Ident);
 end;
 
+
 function TSqlSynIdentWrapper.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+var
+  C: TSqlSynNode;
+  CE: TSqlSynExpr;
+  InsTab: TSqlSymTab;
 begin
-  result := Ident.Eval(Ctxt);
+  if NullOrDefaultEval(Ctxt) then
+    raise ESqlSynInternalException.CreateCtxt(S_IDENT_WRAPPER_UNKNOWN_MODE, self, nil);
+  case Ctxt.ContextRec.EvalMode of
+    sevResolveCatalogObjects: begin
+      result := Ident.Eval(Ctxt);
+      C := FContainerNode as TSqlSynNode;
+      if C.FSNodeType = sntExpr then
+      begin
+        CE := C as TSqlSynExpr;
+        if CE.ExprType = TSqlSynExprType.setCorrelation then
+          exit; //Wrapped in a correlation which will provide the name.
+      end;
+      //No correlation, need to give the used name to the local
+      //symtab of the query expression.
+      InsTab := Ctxt.ContextRec.StmtLocalSymTab;
+      if not Assigned(InsTab) then
+        raise ESqlSynInternalException.CreateCtxt(S_IDENT_WRAPPER_NO_SYMTAB, self, nil);
+      if InsTab <> GetEnclosingSymTab then
+        raise ESqlSynInternalException.CreateCtxt(S_IDENT_WRAPPER_BAD_SYMTAB, self, nil);
+
+      //Context gives us symtab entry which resolved the name.
+      //Just use that, don't pollute local symtab with schema names.
+      Assert(Assigned(Ctxt.ContextRec.ResolvedSymEnt));
+      InsTab.Insert(Ctxt.ContextRec.ResolvedSymEnt.Name, sttTable, nil, self, result);
+      Ctxt.ContextRec.ResolvedSymEnt := nil;
+    end;
+    sevSelectListDetermineColumns: begin
+      //Pass down transparently to ident.
+      result := Ident.Eval(Ctxt);
+    end;
+  else
+    raise ESqlSynInternalException.CreateCtxt(S_IDENT_WRAPPER_UNKNOWN_MODE, self, nil);
+  end;
 end;
 
 { TSQLSynLiteral }
@@ -2651,16 +2724,12 @@ begin
 end;
 
 function TSqlSynIdent.Eval(Ctxt: TSqlEvalContext): TSqlVal;
-var
-  ST: TSqlSymTab;
-  Ent: TSqlSymEntry;
-  TmpName: string;
-begin
-  //Need ident to execute in some mode whereby we know the scope/type
-  //of names being resolved.
-  if NullOrDefaultEval(Ctxt) then
-    raise ESqlSynInternalException.Create(S_IDENT_UNKNOWN_MODE)
-  else if Ctxt.EvalMode = sevResolveCatalogObjects then
+
+  procedure ResolveCatalogObjects;
+  var
+    ST: TSqlSymTab;
+    Ent: TSqlSymEntry;
+    TmpName: string;
   begin
     if TSqlSymTab.NameIsQualified(IdentName) then
     begin
@@ -2685,18 +2754,88 @@ begin
     if not Assigned(Ent) then
       raise ESQLSynException.CreateCtxt(S_UNRESOLVED_IDENT + IdentName, self, nil);
 
-    //TODO - later sorts of entity type - also have to deal with "AS" identifiers.
-    if Ent.EntryType <> sttTable then
+    if (Ent.EntryType = sttTable) then
+    begin
+      TmpName := ST.EntryToQualified(Ent);
+
+      result := TSqlVal.MakeFromRelation(
+        TSqlRelation.TableIdentToRelation(Top.GetActiveTransaction, TmpName));
+    end
+    else if (Ent.EntryType = sttValCorrelation) then
+    begin
+      result := Ent.Val.AddRef as TSqlVal;
+    end
+    else
       raise ESqlSynException.CreateCtxt(S_IDENT_WRONG_TYPE + IdentName
         + ' ' + Sql92Data.EntryTypeStr[Ent.EntryType], self, nil);
+    Ctxt.ContextRec.ResolvedSymEnt := Ent;
+  end;
 
-    TmpName := ST.EntryToQualified(Ent);
+  procedure SelectlistDetermineColumns;
+  var
+    Ent: TSqlSymEntry;
+    ResRel, RelIn: TSqlRelationInternals;
+    InColDef, OutColDef: TSqlRelationColDef;
+    InColIdx, OutColIdx, ContIdx: integer;
+  begin
+    //I am a directly wrapped identifier in a column specification.
+    if (not Assigned(Ctxt.ContextRec.StmtLocalSymTab)) or
+      (Ctxt.ContextRec.StmtLocalSymTab <> GetEnclosingSymTab) then
+      raise ESqlSynInternalException.CreateCtxt(S_IDENT_BAD_COL_SYMTAB, self, nil);
+    Assert(not self.Wildcard);
+    //Lookup column, possibly qualified, not ascending.
+    Ent := Ctxt.ContextRec.StmtLocalSymTab.LookupQualified(IdentName);
+    if not (Assigned(Ent) and (Ent.EntryType = sttColRef)) then
+      raise ESQLSynException.CreateCtxt(S_IDENT_BAD_COLREF, self, nil);
+    //Unqualified name is Ent.Name
+    //Ent.Val is the table with the input col def, but we don't know
+    //which one it is.
 
-    result := TSqlVal.MakeFromRelation(
-      TSqlRelation.TableIdentToRelation(TmpName));
-  end
+    //Check resolves correctly to evaluated tables.
+    if not InValList(Ctxt.ContextRec.StmtInputs, Ent.Val) then
+      raise ESqlSynInternalException.Create(S_IDENT_COLREF_INTERNAL);
+    //Check column name resolves in source relation.
+    RelIn := TSqlRelationInternals(TSqlVal.VToR(Ent.Val));
+    if not RelIn.ColumnByName(Ent.Name, InColIdx) then
+      raise ESqlSynInternalException.CreateCtxt(S_IDENT_COLREF_INTERNAL, self, nil);
+
+    InColDef := RelIn.Columns[InColIdx];
+    ResRel := TSqlRelationInternals(TSqlVal.VToR(Ctxt.ContextRec.StmtResult));
+    OutColIdx := Length(ResRel.FColDefs);
+
+    if not InValListI(ResRel.FContainedRelations, Ent.Val, ContIdx) then
+    begin
+      ContIdx := Length(ResRel.FContainedRelations);
+      SetLength(ResRel.FContainedRelations, Succ(ContIdx));
+      ResRel.FContainedRelations[ContIdx] := Ent.Val.AddRef as TSqlVal;
+    end;
+
+    Assert(InColDef.Name = Ent.Name);
+    OutColDef.Name := InColDef.Name; //Might be overwritten later by _AS
+    OutColDef.BaseFieldName := '';
+    OutColDef.Resolve := srrContainedCol;
+    OutColDef.ContainedRelationOffset := ContIdx;
+    OutColDef.ContainedColOffset := InColIdx;
+    SetLength(ResRel.FColDefs, Succ(OutColIdx));
+    ResRel.FColDefs[OutColIdx] := OutColDef;
+    result := nil;
+  end;
+
+begin
+  //Need ident to execute in some mode whereby we know the scope/type
+  //of names being resolved.
+  if NullOrDefaultEval(Ctxt) then
+    raise ESqlSynInternalException.Create(S_IDENT_UNKNOWN_MODE);
+  case Ctxt.ContextRec.EvalMode of
+    sevResolveCatalogObjects: begin
+      ResolveCatalogObjects;
+    end;
+    sevSelectListDetermineColumns: begin
+      SelectListDetermineColumns;
+    end;
   else
-    ESqlSynInternalException.Create(S_IDENT_UNKNOWN_MODE);
+    raise ESqlSynInternalException.Create(S_IDENT_UNKNOWN_MODE);
+  end;
 end;
 
 { TSQLSynType }
@@ -2932,9 +3071,8 @@ var
             ChildTab.SymTabType := stttSchema;
             ChildTab.ParentTab := SymTab;
             SymTab.Insert(NPart, sttSchema, ChildTab, nil, nil);
-          except
-            ChildTab.Release;
-            raise;
+          finally
+            ChildTab.Release; //Insert Add-refs, so this will free if not inserted.
           end;
         end;
         AddNewPart(ChildTab, NNext);
@@ -3076,6 +3214,17 @@ begin
   else
     raise ESqlSynInternalException.Create(S_UNABLE_DETERMINE_TXION_BEHAVIOUR);
   end;
+end;
+
+function TSqlSynTopLevel.GetActiveTransaction: TMemDBTransaction;
+begin
+  Assert((not Assigned(FTransaction)) or (not Assigned(FAutoTransaction)));
+  if Assigned(FTransaction) then
+    result := FTransaction
+  else if Assigned(FAutoTransaction) then
+    result := FAutoTransaction
+  else
+    result := nil;
 end;
 
 constructor TSqlSynTopLevel.Create;
@@ -3505,7 +3654,144 @@ begin
     result := ChildrenSql(Self, ', ');
 end;
 
+function TSqlSynSelectList.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+{
+  Structure under select list.
+  - Wildcard, OR
+    - Children of type
+      - Ident, which is wildcard of table name.
+      - TSqlSynDerivedColumn
+        - Expr or IdentWrapper if plain ident
+        - With possible correlation name.
+}
+  procedure EvalDetermineColumns(Ctxt: TSqlEvalContext);
+
+    { Deal with both sorts of wildcards here,
+      else deal with it in TSqlSynDerivedColumn }
+
+    procedure AddOutputColumns(RelIn, ResRel: TSqlRelationinternals; ContainedRelOffset: integer; var OutColIdx: integer);
+    var
+      j: integer;
+      InColDef, OutColDef: TSqlRelationColDef;
+      Ent: TSqlSymEntry;
+    begin
+      for j := 0 to Pred(Length(RelIn.FColDefs)) do
+      begin
+        InColDef := RelIn.FColDefs[j];
+        //Unique name? Column in SymTab.
+        Ent := Ctxt.ContextRec.StmtLocalSymTab.Lookup(InColDef.Name);
+        if Assigned(Ent) and (Ent.EntryType = sttColRef) then
+          OutColDef.Name := InColDef.Name
+        else
+          OutColDef.Name := '';
+        OutColDef.BaseFieldName := '';
+        OutColDef.Resolve := TSqlRelationResolve.srrContainedCol;
+        OutColDef.ContainedRelationOffset := ContainedRelOffset;
+        OutColDef.ContainedColOffset := j;
+        SetLength(ResRel.FColDefs, Succ(OutColIdx));
+        ResRel.FColDefs[OutColIdx] := OutColDef;
+      end;
+    end;
+
+  var
+    LSTab: TSqlSymTab;
+    ResRel, RelIn: TSqlRelationInternals;
+    i, OutColIdx: integer;
+    Ent: TSqlSymEntry;
+    Child: TSqlSynNode;
+    ChildIdent: TSqlSynIdent;
+    ChildStructural: TSQLSynStructural;
+    TName: string;
+  begin
+    LSTab := Ctxt.ContextRec.StmtLocalSymTab;
+    ResRel := TSqlRelationInternals(TSqlVal.VToR(Ctxt.ContextRec.StmtResult));
+    OutColIdx := 0;
+    if Wildcard then
+    begin
+      //Add all columns from all input tables, with a name if it's unique.
+      SetLength(ResRel.FContainedRelations, Length(Ctxt.ContextRec.StmtInputs));
+      for i := 0 to Pred(Length(ResRel.FContainedRelations)) do
+      begin
+        ResRel.FContainedRelations[i] := Ctxt.ContextRec.StmtInputs[i].AddRef as TSqlVal;
+        RelIn := TSqlRelationInternals(TSqlVal.VToR(ResRel.FContainedRelations[i]));
+        AddOutputColumns(RelIn, ResRel, i, OutColIdx);
+      end;
+    end
+    else
+    begin
+      Child := FirstChild;
+      while Assigned(Child) do
+      begin
+        //Do much of the processing in this node, to simplify things, rather
+        //than pushing down into TSqlSynIdent etc.
+        case Child.FSNodeType of
+          sntIdent: begin
+            //OK, Table.*, handle that here.
+            ChildIdent := Child as TSqlSynIdent;
+            if not ChildIdent.Wildcard then
+              raise ESqlSynInternalException.CreateCtxt(S_SELECT_LIST_BAD_NODE_TYPE, self, nil);
+            TName := ChildIdent.IdentName;
+            if not Pos('.*', TName) = Pred(Length(TName)) then
+              raise ESqlSynInternalException.CreateCtxt(S_SELECT_LIST_BAD_NODE_TYPE, self, nil);
+            TName := Copy(TName, 1, Length(TName) -2);
+            //Table / correlation name should be in symtab.
+            Ent := Ctxt.ContextRec.StmtLocalSymTab.Lookup(TName);
+            if not (Assigned(Ent) and (Ent.EntryType in [sttTable, sttValCorrelation])) then
+              raise ESQLSynException.CreateCtxt(S_SELECT_LIST_UNKNOWN_RNAME, self, nil);
+
+            //Cross check Ent.Val somewhere in FromvalList.
+            if not InValList(Ctxt.ContextRec.StmtInputs, Ent.Val) then
+              raise ESqlSynInternalException.CreateCtxt(S_SELECT_LIST_INTERNAL, self, nil);
+
+            RelIn := TSqlRelationInternals(TSqlVal.VToR(Ent.Val));
+            if not InValListI(ResRel.FContainedRelations, Ent.Val, i) then
+            begin
+              i := Length(ResRel.FContainedRelations);
+              SetLength(ResRel.FContainedRelations, Succ(i));
+              ResRel.FContainedRelations[i] := Ent.Val.AddRef as TSqlVal;
+            end;
+            OutColIdx := Length(ResRel.FColDefs);
+            AddOutputColumns(RelIn, ResRel, i, OutColIdx);
+          end;
+          sntStructural: begin
+            ChildStructural := Child as TSqlSynStructural;
+            case ChildStructural.StructuralType of
+              sstDerivedColumn: begin
+                ChildStructural.Eval(Ctxt);
+              end;
+            else
+              raise ESqlSynInternalException.CreateCtxt(S_SELECT_LIST_BAD_NODE_TYPE, self, nil);
+            end;
+          end;
+        else
+          raise ESqlSynInternalException.CreateCtxt(S_SELECT_LIST_BAD_NODE_TYPE, self, nil);
+        end;
+        Child := Child.NextSibling;
+      end;
+    end;
+  end;
+
+begin
+  if NullOrDefaultEval(Ctxt) then
+    raise ESqlSynInternalException.Create(S_SELECT_LIST_UNKNOWN_MODE);
+  case Ctxt.ContextRec.EvalMode of
+    sevSelectListDetermineColumns: begin
+      EvalDetermineColumns(Ctxt);
+      result := nil;
+    end
+  else
+    raise ESqlSynInternalException.Create(S_SELECT_LIST_UNKNOWN_MODE);
+  end;
+end;
+
+
+
 { TSqlSynQuerySelect }
+
+function TSqlSynQuerySelect.GetSymTab: TSqlSymTab;
+begin
+  result := FEvalLocalSymTab;
+end;
 
 function TSqlSynQuerySelect.SelectHeadSql: string;
 begin
@@ -3545,37 +3831,147 @@ end;
 
 function TSqlSynQuerySelect.Eval(Ctxt: TSqlEvalContext): TSqlVal;
 
-  function EvalFrom: TSqlValList;
+  function EvalFrom(ICTxt: TSqlEvalContext): TSqlValList;
   var
-    Ctxt: TSqlEvalContext;
     Cx: TSqlSynNode;
   begin
-    CTxt := TSqlEvalContext.Create;
-    try
-      Ctxt.EvalMode := sevResolveCatalogObjects;
-      Cx := From.FirstChild;
-      while Assigned(Cx) do
+    Cx := From.FirstChild;
+    while Assigned(Cx) do
+    begin
+      AppendVal(result, Cx.Eval(ICtxt));
+      Cx := Cx.NextSibling;
+    end;
+  end;
+
+  procedure SetupColRefSymtab(ICTxt: TSqlEvalContext; const ValList: TSqlValList);
+
+    function FindSymEntry(Val: TSqlVal): TSqlSymEntry;
+    var
+      Tab: TSqlSymTab;
+      i: integer;
+    begin
+      Tab := ICtxt.ContextRec.StmtLocalSymTab;
+      for i := 0 to Pred(Tab.Count) do
       begin
-        AppendVal(result, Cx.Eval(Ctxt));
-        Cx := Cx.NextSibling;
+        result := Tab.ByIndex(i);
+        if result.Val = Val then
+          exit;
+      end;
+      raise ESqlSynInternalException.CreateCtxt(S_SELECT_SYMTAB_LOOKUP_FAILED, self, nil);
+    end;
+
+  var
+    UniqueCols: TStringList;
+    Val: TSqlVal;
+    R: TSqlRelation;
+    i, j, Ci: integer;
+    Ent: TSqlSymEntry;
+    LTab: TSqlSymTab;
+  begin
+    UniqueCols := TStringList.Create;
+    try
+      UniqueCols.Sorted := true;
+      for i := 0 to Pred(Length(ValList)) do
+      begin
+        Val := ValList[i];
+        R := TSqlVal.VToR(Val);
+        for j := 0 to Pred(R.ColCount) do
+        begin
+          if Length(R.Columns[j].Name) > 0 then
+          begin
+            if UniqueCols.Find(R.Columns[j].Name, Ci) then
+              UniqueCols.Objects[Ci] := TObject(Integer(UniqueCols.Objects[Ci]) + 1)
+            else
+              Ci := UniqueCols.AddObject(R.Columns[j].Name, TObject(1));
+          end;
+        end;
+      end;
+      i := 0;
+      while i < UniqueCols.Count do
+      begin
+        if Integer(UniqueCols.Objects[i]) > 1 then
+          UniqueCols.Delete(i)
+        else
+          Inc(i);
+      end;
+      for i := 0 to Pred(Length(ValList)) do
+      begin
+        Val := ValList[i];
+        Ent := FindSymEntry(Val);
+        if not (Ent.EntryType in [sttTable, sttValCorrelation]) then
+          raise ESqlSynInternalException.CreateCtxt(S_SELECT_SYMTAB_BUILD_INTERNAL, self, nil);
+        R := TSqlVal.VToR(Val);
+        for j := 0 to Pred(R.ColCount) do
+        begin
+          if Length(R.Columns[j].Name) > 0 then
+          begin
+            if not Assigned(Ent.Tab) then
+            begin
+              //Qualified (local) column names.
+              LTab := TSqlSymTab.Create;
+              Ent.Tab := LTab; //Transfer ownership, no AddRef
+              LTab.SymTabName := Ent.Name;
+              LTab.SymTabType := TSqlSymTabType.stttQueryLocal;
+              LTab.ParentTab := Ent.ContainerTab as TSqlSymTab;
+              LTab.OwnerNode := self;
+            end
+            else
+              LTab := Ent.Tab as TSqlSymTab;
+            //Insert local column name.
+            LTab.Insert(R.Columns[j].Name, sttColRef, nil, self, Val);
+            //If column name unambigous, then insert into top level tab.
+            if UniqueCols.Find(R.Columns[j].Name, Ci)  then
+              ICtxt.ContextRec.StmtLocalSymTab.Insert(R.Columns[j].Name, sttColRef, nil, self, Val);
+          end;
+        end;
       end;
     finally
-      Ctxt.Free;
+      UniqueCols.Free;
     end;
   end;
 
 var
   FromVals: TSqlValList;
+  LocalCtxt: TSqlEvalContext;
 begin
   result := nil;
   try
     if NullOrDefaultEval(Ctxt)
-      or (Ctxt.EvalMode = TSqlEvalMode.sevResolveCatalogObjects) then
+      or (Ctxt.ContextRec.EvalMode = TSqlEvalMode.sevResolveCatalogObjects) then
     begin
-      FromVals := EvalFrom;
+      FEvalLocalSymTab := TSqlSymTab.Create;
+      FEvalLocalSymTab.SymTabName := '';
+      FEvalLocalSymTab.SymTabType := stttQueryLocal;
+      FEvalLocalSymTab.ParentTab := GetEnclosingSymTab;
+      FEvalLocalSymTab.OwnerNode := self;
+      try
+        LocalCtxt := TSqlEvalContext.Create;
+        try
+          LocalCtxt.ContextRec.EvalMode := sevResolveCatalogObjects;
+          LocalCtxt.ContextRec.StmtLocalSymTab := FEvalLocalSymTab;
 
-      result := TSqlVal.Create;
+          FromVals := EvalFrom(LocalCtxt);
+          //Table and Correlation names inserted as part of evaluation.
 
+          //Setup column reference symtabs
+          SetupColRefSymtab(LocalCtxt, FromVals);
+          LocalCtxt.ContextRec.StmtInputs := FromVals;
+
+          LocalCtxt.ContextRec.EvalMode := TSqlEvalMode.sevSelectListDetermineColumns;
+          result := TSqlVal.MakeFromRelation(TSqlRelation.Create);
+          LocalCtxt.ContextRec.StmtResult := result;
+          //Select list create result columns.
+          SelectList.Eval(LocalCtxt);
+
+
+        finally
+          ClearValList(FromVals);
+          LocalCtxt.Free;
+        end;
+      finally
+        FEvalLocalSymTab.Release;
+        FEvalLocalSymTab := nil;
+      end;
     end
     else
       raise ESqlSynInternalException.Create(S_SELECT_UNKNOWN_MODE);
@@ -3600,6 +3996,54 @@ begin
   result := NodeSql(Expr) + OptSql(' AS ', AsClause);
 end;
 
+function TSqlSynDerivedColumn.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+var
+  ResRel: TSqlRelationInternals;
+  i, OutColIdx, OutColCalcOffset: integer;
+  OutColDef: TSqlRelationColDef;
+begin
+  if NullOrDefaultEval(Ctxt) then
+    raise ESqlSynInternalException.Create(S_DERIVED_COLUMN_UNKNOWN_MODE);
+  case Ctxt.ContextRec.EvalMode of
+    sevSelectListDetermineColumns: begin
+      ResRel := TSqlRelationInternals(TSqlVal.VToR(Ctxt.ContextRec.StmtResult));
+      case Expr.ExprType of
+        setIdentWrapper: begin
+          //Directly wrapped column identifier, pass it down,
+          //and assume it'll add one column.
+          result := Expr.Eval(Ctxt);
+        end;
+      else
+        //Calculated column. No implicit naming.
+
+        OutColCalcOffset := 0;
+        for i := Low(ResRel.FColDefs) to High(ResRel.FColDefs) do
+          if ResRel.FColDefs[i].Resolve = srrCalculated then
+            Inc(OutColCalcOffset);
+        //Calculated column, not direct wrapper.
+        OutColDef.Name := '';
+        OutColDef.BaseFieldName := '';
+        OutColDef.Resolve := srrCalculated;
+        OutColDef.CalcColOffset  := OutColCalcOffset;
+
+        OutColIdx := Length(ResRel.FColDefs);
+        SetLength(ResRel.FColDefs, Succ(OutColIdx));
+        ResRel.FColDefs[OutColIdx] := OutColDef;
+
+        result := nil;
+      end;
+      //Now we've added the column, do we have to give/change its name?
+      if Assigned(AsClause) then
+      begin
+        i := Pred(Length(ResRel.FColDefs));
+        ResRel.FColDefs[i].Name := AsClause.IdentName;
+      end;
+    end
+  else
+    raise ESqlSynInternalException.Create(S_DERIVED_COLUMN_UNKNOWN_MODE);
+  end;
+end;
+
 { TSqlSynCorrelation }
 
 function TSqlSynCorrelation.ExprText: string;
@@ -3608,30 +4052,72 @@ begin
     + OptSql(' (', Columns, ')');
 end;
 
+{
+  TSqlSynCorrelation = class(TSQLSynExpr)
+  private
+    FTableLike: TSqlSynExpr;
+    FCorrelationName: TSqlSynIdent;
+    FColumns: TSqlSynList;
+  public
+    function ExprText: string; override;
+    function Eval(Ctxt: TSqlEvalContext): TSqlVal; override;
+  published
+    property TableLike: TSqlSynExpr read FTableLike write FTableLike;
+    property CorrelationName: TSqlSynIdent read FCorrelationName write FCorrelationName;
+    property Columns: TSqlSynList read FColumns write FColumns;
+  end;
+}
+
 function TSqlSynCorrelation.Eval(Ctxt: TSqlEvalContext): TSqlVal;
+var
+  InsTab: TSqlSymTab;
+  ColNode: TSqlSynNode;
+  ColStrs: TStringList;
+  CVal: TSqlVal;
 begin
-  //Need ident to execute in some mode whereby we know the scope/type
-  //of names being added to some symtab.
-  if NullOrDefaultEval(Ctxt) then
-    raise ESqlSynInternalException.Create(S_IDENT_UNKNOWN_MODE)
-  else if Ctxt.EvalMode = sevResolveCatalogObjects then
-  begin
-    //Val result (hopefully some relation) is being added as
-    //as a correlation name.
-    //But if correlation column spec, then create a relation inside a relation
-    //which renames the columns.
-    Assert(Assigned(TableLike));
-    Assert(Assigned(CorrelationName) or Assigned(Columns));
-    result := TableLike.Eval(Ctxt);
-
-    //TODO - Cont from here.
-
-    //property TableLike: TSqlSynExpr read FTableLike write FTableLike;
-    //property CorrelationName: TSqlSynIdent read FCorrelationName write FCorrelationName;
-    //property Columns: TSqlSynList read FColumns write FColumns;
-  end
-  else
-    ESqlSynInternalException.Create(S_CORRELATION_UNKNOWN_MODE);
+  result := nil;
+  try
+    //Need ident to execute in some mode whereby we know the scope/type
+    //of names being added to some symtab.
+    if NullOrDefaultEval(Ctxt) then
+      raise ESqlSynInternalException.Create(S_CORRELATION_UNKNOWN_MODE)
+    else if Ctxt.ContextRec.EvalMode = sevResolveCatalogObjects then
+    begin
+      Assert(Assigned(TableLike));
+      result := TableLike.Eval(Ctxt);
+      ColStrs := TStringList.Create;
+      try
+        if Assigned(Columns) then
+        begin
+          ColNode := Columns.FirstChild;
+          if Assigned(ColNode) and (ColNode.SNodeType = sntIdent) then
+            ColStrs.Add((ColNode as TSqlSynIdent).IdentName)
+          else
+            raise ESqlSynInternalException.Create(S_CORRELATION_BAD_COL);
+        end;
+        CVal := TSqlRelation.RenamedColumns(result, ColStrs);
+        result.Release;
+        Result := CVal;
+      finally
+        ColStrs.Free;
+      end;
+      if not Assigned(CorrelationName) then
+        raise ESqlSynInternalException.Create(S_NO_CORRELATION_NAME);
+      if (Pos('.', CorrelationName.IdentName) > 0) then
+        raise ESqlSynInternalException.Create(S_BAD_CORRELATION_NAME);
+      InsTab := Ctxt.ContextRec.StmtLocalSymTab;
+      if not Assigned(InsTab) then
+        raise ESqlSynInternalException.Create(S_NO_CORRELATION_SYMTAB);
+      if InsTab <> GetEnclosingSymTab then
+        raise ESqlSynInternalException.Create(S_BAD_CORRELATION_SYMTAB);
+      InsTab.Insert(CorrelationName.IdentName, sttValCorrelation, nil, self, result);
+    end
+    else
+      ESqlSynInternalException.Create(S_CORRELATION_UNKNOWN_MODE);
+  except
+    result.Release;
+    raise;
+  end;
 end;
 
 { TSqlSynJoinSpec }
@@ -3672,11 +4158,11 @@ var
   CTxInner: TSqlEvalContext;
 begin
   if SQL92Data.NullOrDefaultEval(Ctxt)
-    or (Ctxt.EvalMode = TSqlEvalMode.sevResolveCatalogObjects) then
+    or (Ctxt.ContextRec.EvalMode = TSqlEvalMode.sevResolveCatalogObjects) then
   begin
     CtxInner := TSqlEvalContext.Create;
     try
-      CtxInner.EvalMode := sevResolveCatalogObjects;
+      CtxInner.ContextRec.EvalMode := sevResolveCatalogObjects;
       result := Self.TableName.Eval(CtxInner);
     finally
       CtxInner.Free;
@@ -4387,6 +4873,7 @@ begin
   T.FAutoRWRead := Read;
   T.FAutoExclusive := Exclusive;
   T.FIso := Iso;
+  result := nil;
 end;
 
 function TSqlSynSetTransactionStatement.TreeAsText: string;
@@ -4406,6 +4893,7 @@ begin
   T := Top;
   ParseTModes(T, FirstChild, Read, Exclusive, Iso);
   T.ManualStartTxion(Read, Exclusive, Iso);
+  result := nil;
 end;
 
 function TSqlSynStartTransactionStatement.TreeAsText: string;
