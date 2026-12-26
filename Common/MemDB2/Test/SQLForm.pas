@@ -52,6 +52,7 @@ type
     ClearLogBtn: TButton;
     ClearSQLBtn: TButton;
     LoadBtn: TButton;
+    SelectTest: TButton;
     procedure FormCreate(Sender: TObject);
     procedure FormShow(Sender: TObject);
     procedure FormHide(Sender: TObject);
@@ -60,6 +61,7 @@ type
     procedure ClearSQLBtnClick(Sender: TObject);
     procedure ExecSqlBtnClick(Sender: TObject);
     procedure LoadBtnClick(Sender: TObject);
+    procedure SelectTestClick(Sender: TObject);
   private
     { Private declarations }
     FDB: TMemDB;
@@ -1991,6 +1993,375 @@ begin
         T.Free;
       end;
     end);
+end;
+
+//SELECT execution tests.
+//
+//Sample data (SQL NULL mode, so unwritten / NullRec fields are NULL):
+//
+// SQLN_DEPT                  SQLN_EMP
+// DEPTID DNAME               EMPID ENAME DEPTID SALARY MGRID
+// ------ -----               ----- ----- ------ ------ -----
+//   10   Sales                 1   Alice   10   50000  NULL
+//   20   Eng                   2   Bob     10   40000    1
+//   30   Admin                 3   Carol   20   60000  NULL
+//                              4   Dave    20   NULL     3
+//                              5   Eve    NULL  30000    1
+//
+//Dept 30 has no employees, Eve has no dept, Dave has no salary: enough to
+//exercise outer joins, NOT IN / NULL, and three valued logic.
+//
+//Each query is checked for row count, and optionally column count. A
+//mismatch is logged but does not stop the run, so you can see how far the
+//engine has got. Query is for a query expected to succeed, QueryErr for
+//one expected to be rejected (parse or evaluation error).
+procedure TSQLFrm.SelectTestClick(Sender: TObject);
+var
+  Passed, Failed: integer;
+
+  //Run one statement. Returns the result, or nil if it failed.
+  //Caller releases the result.
+  function RunSql(const SQL: string): TSqlVal;
+  var
+    SQLAPI: TMemAPISQL;
+    InLines: TStringList;
+    OutS: TStrings;
+    i: integer;
+  begin
+    OutS := nil;
+    InLines := TStringList.Create;
+    try
+      InLines.Text := SQL;
+      SQLAPI := FSession.GetSQLAPI;
+      try
+        result := SQLAPI.ExecSQL(InLines, OutS, false);
+      finally
+        SQLAPI.Free;
+      end;
+      //Parser / evaluator messages, if any.
+      if Assigned(OutS) then
+        for i := 0 to Pred(OutS.Count) do
+          if Trim(OutS[i]) <> '' then
+            ResMemo.Lines.Add('    | ' + OutS[i]);
+    finally
+      OutS.Free;
+      InLines.Free;
+    end;
+  end;
+
+  procedure Query(const SQL: string; ExpRows: integer; ExpCols: integer = -1);
+  var
+    V: TSqlVal;
+    R: TSqlRelation;
+    S: string;
+    i: integer;
+    OK: boolean;
+  begin
+    ResMemo.Lines.Add('  ' + SQL);
+    V := RunSql(SQL);
+    try
+      if not Assigned(V) then
+      begin
+        LogTimeIncr('  FAILED: no result (expected ' + IntToStr(ExpRows) + ' rows).');
+        Inc(Failed);
+        exit;
+      end;
+      if V.ValType <> sgtRelation then
+      begin
+        LogTimeIncr('  FAILED: result is not a relation.');
+        Inc(Failed);
+        exit;
+      end;
+      R := TSqlVal.VToR(V);
+      S := '';
+      for i := 0 to Pred(R.ColCount) do
+      begin
+        if i > 0 then
+          S := S + ', ';
+        S := S + R.Columns[i].Name;
+      end;
+      OK := (R.RowCount = ExpRows) and ((ExpCols < 0) or (R.ColCount = ExpCols));
+      if OK then
+      begin
+        LogTimeIncr('  OK: ' + IntToStr(R.RowCount) + ' rows (' + S + ')');
+        Inc(Passed);
+      end
+      else
+      begin
+        S := '  FAILED: got ' + IntToStr(R.RowCount) + ' rows, '
+          + IntToStr(R.ColCount) + ' cols (' + S + '); expected '
+          + IntToStr(ExpRows) + ' rows';
+        if ExpCols >= 0 then
+          S := S + ', ' + IntToStr(ExpCols) + ' cols';
+        LogTimeIncr(S);
+        Inc(Failed);
+      end;
+    finally
+      if Assigned(V) then
+        V.Release;
+    end;
+    Application.ProcessMessages;
+  end;
+
+  procedure QueryErr(const SQL: string; const Why: string);
+  var
+    V: TSqlVal;
+  begin
+    ResMemo.Lines.Add('  ' + SQL);
+    V := RunSql(SQL);
+    if Assigned(V) then
+    begin
+      V.Release;
+      LogTimeIncr('  FAILED: succeeded, but should be rejected: ' + Why);
+      Inc(Failed);
+    end
+    else
+    begin
+      LogTimeIncr('  OK (rejected as expected): ' + Why);
+      Inc(Passed);
+    end;
+    Application.ProcessMessages;
+  end;
+
+begin
+  Passed := 0;
+  Failed := 0;
+  FTimeStamp := Now;
+  LogTimeIncr('SELECT tests starting.');
+  RestartDB(true, false);
+  DropTestEntities;
+  try
+    RunTx('SELECT: create tables', txOK,
+      procedure(DB: TMemAPIDatabase)
+      var
+        TM: TMemAPITableMetadata;
+      begin
+        DB.CreateTable('SQLN_DEPT');
+        TM := ApiMeta(DB, 'SQLN_DEPT');
+        try
+          TM.CreateField('DEPTID', ftInteger);
+          TM.CreateField('DNAME', ftUnicodeString);
+          TM.CreateIndex('DEPTIDX', 'DEPTID', [iaUnique, iaNotNull]);
+        finally
+          TM.Free;
+        end;
+
+        DB.CreateTable('SQLN_EMP');
+        TM := ApiMeta(DB, 'SQLN_EMP');
+        try
+          TM.CreateField('EMPID', ftInteger);
+          TM.CreateField('ENAME', ftUnicodeString);
+          TM.CreateField('DEPTID', ftInteger);
+          TM.CreateField('SALARY', ftInteger);
+          TM.CreateField('MGRID', ftInteger);
+          TM.CreateIndex('EMPIDX', 'EMPID', [iaUnique, iaNotNull]);
+        finally
+          TM.Free;
+        end;
+      end);
+
+    RunTx('SELECT: populate tables', txOK,
+      procedure(DB: TMemAPIDatabase)
+      var
+        T: TMemAPITableData;
+      begin
+        T := ApiData(DB, 'SQLN_DEPT');
+        try
+          AppendRow(T, ['DEPTID', 'DNAME'], [IntRec(10), StrRec('Sales')]);
+          AppendRow(T, ['DEPTID', 'DNAME'], [IntRec(20), StrRec('Eng')]);
+          AppendRow(T, ['DEPTID', 'DNAME'], [IntRec(30), StrRec('Admin')]);
+        finally
+          T.Free;
+        end;
+
+        T := ApiData(DB, 'SQLN_EMP');
+        try
+          AppendRow(T, ['EMPID', 'ENAME', 'DEPTID', 'SALARY', 'MGRID'],
+            [IntRec(1), StrRec('Alice'), IntRec(10), IntRec(50000), NullRec(ftInteger)]);
+          AppendRow(T, ['EMPID', 'ENAME', 'DEPTID', 'SALARY', 'MGRID'],
+            [IntRec(2), StrRec('Bob'), IntRec(10), IntRec(40000), IntRec(1)]);
+          AppendRow(T, ['EMPID', 'ENAME', 'DEPTID', 'SALARY', 'MGRID'],
+            [IntRec(3), StrRec('Carol'), IntRec(20), IntRec(60000), NullRec(ftInteger)]);
+          AppendRow(T, ['EMPID', 'ENAME', 'DEPTID', 'SALARY', 'MGRID'],
+            [IntRec(4), StrRec('Dave'), IntRec(20), NullRec(ftInteger), IntRec(3)]);
+          AppendRow(T, ['EMPID', 'ENAME', 'DEPTID', 'SALARY', 'MGRID'],
+            [IntRec(5), StrRec('Eve'), NullRec(ftInteger), IntRec(30000), IntRec(1)]);
+        finally
+          T.Free;
+        end;
+      end);
+
+    //----------------------------------------------------------------------
+    //Active: single table, no predicate / always true predicate.
+    //----------------------------------------------------------------------
+    LogTimeIncr('--- Single table, trivial predicates ---');
+    Query('SELECT * FROM SQLN_EMP', 5, 5);
+    Query('SELECT * FROM SQLN_EMP WHERE 1 = 1', 5, 5);
+    Query('SELECT * FROM SQLN_DEPT WHERE 1 = 1', 3, 2);
+
+    //----------------------------------------------------------------------
+    //Not yet: uncomment as the engine gets there.
+    //Expected row counts are worked out from the data above.
+    //----------------------------------------------------------------------
+
+    (*
+    LogTimeIncr('--- Always false, select lists, names ---');
+    Query('SELECT * FROM SQLN_EMP WHERE 1 = 0', 0, 5);
+    Query('SELECT ENAME, SALARY FROM SQLN_EMP', 5, 2);
+    Query('SELECT ENAME AS N, SALARY * 2 AS S2 FROM SQLN_EMP', 5, 2);
+    Query('SELECT SQLN_EMP.ENAME FROM SQLN_EMP WHERE SQLN_EMP.DEPTID = 10', 2, 1);
+    Query('SELECT E.ENAME FROM SQLN_EMP AS E WHERE E.DEPTID = 10', 2, 1);
+    Query('SELECT E.ENAME FROM SQLN_EMP E WHERE DEPTID = 10', 2, 1);     //AS omitted, unqualified
+    Query('SELECT E.* FROM SQLN_EMP E', 5, 5);
+    Query('SELECT DISTINCT DEPTID FROM SQLN_EMP', 3, 1);                 //10, 20, NULL
+    *)
+
+    (*
+    LogTimeIncr('--- Comparisons and NULLs (three valued logic) ---');
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY > 45000', 2, 1);       //Alice, Carol; Dave unknown
+    Query('SELECT ENAME FROM SQLN_EMP WHERE NOT (SALARY > 45000)', 2, 1); //Bob, Eve; Dave still unknown
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY = NULL', 0, 1);        //Always unknown
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY IS NULL', 1, 1);       //Dave
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY IS NOT NULL', 4, 1);
+    Query('SELECT ENAME FROM SQLN_EMP WHERE (SALARY > 45000) IS UNKNOWN', 1, 1);   //Dave
+    Query('SELECT ENAME FROM SQLN_EMP WHERE (SALARY > 45000) IS NOT FALSE', 3, 1); //Alice, Carol, Dave
+    Query('SELECT ENAME FROM SQLN_EMP WHERE DEPTID = 10 OR SALARY > 55000', 3, 1);
+    Query('SELECT ENAME FROM SQLN_EMP WHERE DEPTID = 20 AND SALARY > 0', 1, 1);    //Carol; Dave unknown
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY > 0 OR DEPTID = 20', 5, 1);     //Dave: unknown OR true
+    *)
+
+    (*
+    LogTimeIncr('--- Other predicates ---');
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY BETWEEN 35000 AND 55000', 2, 1);
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY NOT BETWEEN 35000 AND 55000', 2, 1);
+    Query('SELECT ENAME FROM SQLN_EMP WHERE DEPTID IN (10, 30)', 2, 1);
+    Query('SELECT ENAME FROM SQLN_EMP WHERE DEPTID NOT IN (10, 30)', 2, 1);        //Carol, Dave; Eve unknown
+    Query('SELECT ENAME FROM SQLN_EMP WHERE DEPTID NOT IN (10, NULL)', 0, 1);      //Never true
+    Query('SELECT ENAME FROM SQLN_EMP WHERE ENAME LIKE ''C%''', 1, 1);
+    Query('SELECT ENAME FROM SQLN_EMP WHERE ENAME LIKE ''_o%''', 1, 1);            //Bob
+    Query('SELECT ENAME FROM SQLN_EMP WHERE CASE WHEN SALARY > 45000 THEN 1 ELSE 0 END = 1', 2, 1);
+    Query('SELECT ENAME FROM SQLN_EMP WHERE COALESCE(SALARY, 0) < 35000', 2, 1);   //Dave, Eve
+    *)
+
+    (*
+    LogTimeIncr('--- Row value constructors ---');
+    Query('SELECT ENAME FROM SQLN_EMP WHERE (DEPTID, SALARY) = (10, 40000)', 1, 1);  //Bob
+    Query('SELECT ENAME FROM SQLN_EMP WHERE (DEPTID, SALARY) <> (10, 40000)', 4, 1);
+      //Not Bob. Dave (20, NULL) and Eve (NULL, 30000) are TRUE: one unequal
+      //pair is enough, despite the NULL in the other.
+    Query('SELECT ENAME FROM SQLN_EMP WHERE (DEPTID, SALARY) < (20, 0)', 2, 1);    //Alice, Bob; Dave, Eve unknown
+    Query('SELECT ENAME FROM SQLN_EMP WHERE (DEPTID, SALARY) IS NULL', 0, 1);      //No row is all NULL
+    Query('SELECT ENAME FROM SQLN_EMP WHERE (DEPTID, SALARY) = '
+      + '(SELECT DEPTID, SALARY FROM SQLN_EMP WHERE EMPID = 3)', 1, 1);            //Carol
+    *)
+
+    (*
+    LogTimeIncr('--- Joins ---');
+    Query('SELECT * FROM SQLN_EMP, SQLN_DEPT', 15, 7);                             //Cross product
+    Query('SELECT E.ENAME, D.DNAME FROM SQLN_EMP E, SQLN_DEPT D WHERE E.DEPTID = D.DEPTID', 4, 2);
+    Query('SELECT * FROM SQLN_EMP CROSS JOIN SQLN_DEPT', 15, 7);
+    Query('SELECT * FROM SQLN_EMP E JOIN SQLN_DEPT D ON E.DEPTID = D.DEPTID', 4, 7);
+    Query('SELECT * FROM SQLN_EMP JOIN SQLN_DEPT USING (DEPTID)', 4, 6);          //DEPTID once, first
+    Query('SELECT * FROM SQLN_EMP NATURAL JOIN SQLN_DEPT', 4, 6);
+    Query('SELECT DEPTID FROM SQLN_EMP NATURAL JOIN SQLN_DEPT', 4, 1);            //Merged: not ambiguous
+    Query('SELECT * FROM SQLN_EMP E LEFT JOIN SQLN_DEPT D ON E.DEPTID = D.DEPTID', 5, 7);  //+ Eve
+    Query('SELECT * FROM SQLN_EMP E RIGHT JOIN SQLN_DEPT D ON E.DEPTID = D.DEPTID', 5, 7); //+ Admin
+    Query('SELECT * FROM SQLN_EMP E FULL JOIN SQLN_DEPT D ON E.DEPTID = D.DEPTID', 6, 7);  //+ both
+    Query('SELECT E.ENAME FROM SQLN_EMP E LEFT JOIN SQLN_DEPT D ON E.DEPTID = D.DEPTID '
+      + 'WHERE D.DEPTID IS NULL', 1, 1);                                           //Eve
+    Query('SELECT E.ENAME, M.ENAME FROM SQLN_EMP E, SQLN_EMP M WHERE E.MGRID = M.EMPID', 3, 2);  //Self join
+    Query('SELECT * FROM (SQLN_EMP E JOIN SQLN_DEPT D ON E.DEPTID = D.DEPTID)', 4, 7);  //Brackets, no scope
+    Query('SELECT E.ENAME FROM (SQLN_EMP E JOIN SQLN_DEPT D ON E.DEPTID = D.DEPTID) '
+      + 'WHERE D.DNAME = ''Eng''', 2, 1);                                          //E, D still visible
+    *)
+
+    (*
+    LogTimeIncr('--- Subqueries ---');
+    Query('SELECT ENAME FROM SQLN_EMP WHERE DEPTID IN '
+      + '(SELECT DEPTID FROM SQLN_DEPT WHERE DNAME = ''Sales'')', 2, 1);
+    Query('SELECT D.DNAME FROM SQLN_DEPT D WHERE EXISTS '
+      + '(SELECT * FROM SQLN_EMP E WHERE E.DEPTID = D.DEPTID)', 2, 1);             //Correlated
+    Query('SELECT D.DNAME FROM SQLN_DEPT D WHERE NOT EXISTS '
+      + '(SELECT * FROM SQLN_EMP E WHERE E.DEPTID = D.DEPTID)', 1, 1);             //Admin
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY > ALL '
+      + '(SELECT SALARY FROM SQLN_EMP WHERE DEPTID = 10)', 1, 1);                  //Carol
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY > ANY '
+      + '(SELECT SALARY FROM SQLN_EMP WHERE DEPTID = 10)', 2, 1);                  //Alice, Carol
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY > SOME '
+      + '(SELECT SALARY FROM SQLN_EMP WHERE DEPTID = 99)', 0, 1);                  //Empty set: false
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY > ALL '
+      + '(SELECT SALARY FROM SQLN_EMP WHERE DEPTID = 99)', 5, 1);                  //Empty set: true, even for Dave's NULL
+    Query('SELECT ENAME FROM SQLN_EMP WHERE SALARY > '
+      + '(SELECT AVG(SALARY) FROM SQLN_EMP)', 2, 1);                               //Avg 45000
+    Query('SELECT ENAME FROM SQLN_EMP E WHERE SALARY >= '
+      + '(SELECT MAX(SALARY) FROM SQLN_EMP E2 WHERE E2.DEPTID = E.DEPTID)', 2, 1); //Alice, Carol
+    Query('SELECT ENAME FROM SQLN_EMP WHERE EMPID IN '
+      + '(SELECT EMPID FROM SQLN_DEPT)', 5, 1);   //Legal! EMPID binds to the OUTER table
+    *)
+
+    (*
+    LogTimeIncr('--- Derived tables, explicit tables ---');
+    Query('SELECT X.ENAME FROM (SELECT ENAME, SALARY FROM SQLN_EMP WHERE SALARY > 35000) AS X', 3, 1);
+    Query('SELECT X.N FROM (SELECT ENAME FROM SQLN_EMP) AS X (N)', 5, 1);         //Derived column list
+    Query('SELECT * FROM (TABLE SQLN_DEPT) AS X', 3, 2);
+    Query('SELECT * FROM (((TABLE SQLN_DEPT))) AS X', 3, 2);                      //Redundant parens
+    Query('SELECT X.ENAME FROM (SQLN_EMP E JOIN SQLN_DEPT D ON E.DEPTID = D.DEPTID) AS X', 4, 1);
+    Query('TABLE SQLN_DEPT', 3, 2);
+    Query('SQLN_EMP NATURAL JOIN SQLN_DEPT', 4, 6);                               //SQL-92: join as query
+    *)
+
+    (*
+    LogTimeIncr('--- Set operators ---');
+    Query('SELECT DEPTID FROM SQLN_EMP UNION SELECT DEPTID FROM SQLN_DEPT', 4, 1);      //10,20,30,NULL
+    Query('SELECT DEPTID FROM SQLN_EMP UNION ALL SELECT DEPTID FROM SQLN_DEPT', 8, 1);
+    Query('SELECT DEPTID FROM SQLN_DEPT EXCEPT SELECT DEPTID FROM SQLN_EMP', 1, 1);     //30
+    Query('SELECT DEPTID FROM SQLN_DEPT INTERSECT SELECT DEPTID FROM SQLN_EMP', 2, 1);  //10, 20
+    *)
+
+    {
+    LogTimeIncr('--- Grouping ---');
+    Query('SELECT COUNT(*), COUNT(SALARY), SUM(SALARY), MIN(SALARY), MAX(SALARY) FROM SQLN_EMP', 1, 5);
+    Query('SELECT DEPTID, COUNT(*) FROM SQLN_EMP GROUP BY DEPTID', 3, 2);         //NULLs form one group
+    Query('SELECT DEPTID, COUNT(*) FROM SQLN_EMP GROUP BY DEPTID HAVING COUNT(*) > 1', 2, 2);
+    Query('SELECT DEPTID, AVG(SALARY) FROM SQLN_EMP GROUP BY DEPTID HAVING AVG(SALARY) > 50000', 1, 2); //20: Dave ignored
+    Query('SELECT COUNT(*) FROM SQLN_EMP HAVING COUNT(*) > 100', 0, 1);           //Whole table is one group
+    Query('SELECT COUNT(*) FROM SQLN_EMP WHERE 1 = 0', 1, 1);                     //One row: 0
+    Query('SELECT DEPTID FROM SQLN_EMP WHERE 1 = 0 GROUP BY DEPTID', 0, 1);       //No groups: no rows
+    }
+
+    {
+    LogTimeIncr('--- Should be rejected ---');
+    QueryErr('SELECT DEPTID FROM SQLN_EMP E, SQLN_DEPT D', 'ambiguous column');
+    QueryErr('SELECT DEPTID FROM SQLN_EMP E JOIN SQLN_DEPT D ON E.DEPTID = D.DEPTID', 'ambiguous column (ON does not merge)');
+    QueryErr('SELECT NOSUCH FROM SQLN_EMP', 'unknown column');
+    QueryErr('SELECT * FROM NOSUCHTABLE', 'unknown table');
+    QueryErr('SELECT SQLN_EMP.ENAME FROM SQLN_EMP AS E', 'table name hidden by correlation name');
+    QueryErr('SELECT * FROM SQLN_EMP E, SQLN_DEPT E', 'duplicate exposed name');
+    QueryErr('SELECT * FROM SQLN_EMP, SQLN_EMP', 'duplicate exposed name (self join needs aliases)');
+    QueryErr('SELECT * FROM (SELECT * FROM SQLN_EMP)', 'derived table without correlation name');
+    QueryErr('SELECT X.ENAME FROM (SELECT ENAME FROM SQLN_EMP) AS X (A, B)', 'derived column list count mismatch');
+    QueryErr('SELECT ENAME FROM SQLN_EMP WHERE COUNT(*) > 1', 'set function in WHERE');
+    QueryErr('SELECT ENAME, COUNT(*) FROM SQLN_EMP GROUP BY DEPTID', 'ENAME is not a grouping column');
+    QueryErr('SELECT DEPTID FROM SQLN_EMP GROUP BY DEPTID HAVING SALARY > 0', 'SALARY not grouped in HAVING');
+    QueryErr('SELECT ENAME FROM SQLN_EMP WHERE (DEPTID, SALARY) = (10)', 'row degree mismatch');
+    QueryErr('SELECT ENAME FROM SQLN_EMP WHERE (DEPTID, SALARY) IN ((10, 1), (20, 2))', 'row value list in IN is not SQL-92');
+    QueryErr('SELECT ENAME FROM SQLN_EMP WHERE SALARY = (SELECT SALARY FROM SQLN_EMP)', 'scalar subquery returns several rows');
+    QueryErr('SELECT * FROM SQLN_EMP E WHERE EXISTS (SELECT * FROM E)',
+      'inner E is a catalog table name, not the outer correlation');
+    QueryErr('SELECT * FROM SQLN_EMP E JOIN SQLN_DEPT D', 'non-NATURAL join needs ON / USING');
+    QueryErr('SELECT * FROM SQLN_EMP NATURAL JOIN SQLN_DEPT USING (DEPTID)', 'NATURAL join with USING');
+    QueryErr('SELECT * FROM SQLN_EMP JOIN SQLN_DEPT USING (NOSUCH)', 'USING column not in both tables');
+    }
+
+  finally
+    LogTimeIncr('SELECT tests: ' + IntToStr(Passed) + ' passed, ' + IntToStr(Failed) + ' failed.');
+    try
+      DropTestEntities;
+    except
+      on E: Exception do
+        LogTimeIncr('Could not drop SELECT test tables: ' + E.Message);
+    end;
+  end;
 end;
 
 procedure TSQLFrm.SQLNullCompatClick(Sender: TObject);
