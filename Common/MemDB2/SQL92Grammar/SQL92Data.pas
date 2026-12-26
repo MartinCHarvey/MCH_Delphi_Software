@@ -60,7 +60,8 @@ type
   TSqlEvalMode = (
     sevDefault, //Whatever you'd normally expect: Statement execution, Expression evaluation.
     sevResolveCatalogObjects,
-    sevSelectListDetermineColumns
+    sevSelectListDetermineColumns,
+    sevEvalWherePredicate //Specific mode for select where, as opposed to join on?
   );
   //NIL eval context implies default execution mode.
 
@@ -73,15 +74,7 @@ type
   TSqlValList = array of TSqlVal;
   TSqlSymEntry = class;
 
-  TSqlEvalContextRec = record
-    EvalMode: TSqlEvalMode;
-    StmtLocalSymTab: TSqlSymTab;
-    StmtInputs: TSqlValList;
-    StmtResult: TSqlVal;
-    //Used when resolving catalog names to overcome
-    //schema / ctalog etc lookup ambiguities.
-    ResolvedSymEnt: TSqlSymEntry;
-  end;
+  TSqlCursors = array of integer;
 
 {$IFDEF USE_TRACKABLES}
   TSqlEvalContext = class(TTrackable)
@@ -89,9 +82,18 @@ type
   TSqlEvalContext = class
 {$ENDIF}
   public
-    ContextRec: TSqlEvalContextRec;
     //Destructor does not need to release anything,
     //EvalContext does not own any objects, unlike symtabs.
+    EvalMode: TSqlEvalMode;
+    StmtLocalSymTab: TSqlSymTab;
+    StmtInputs: TSqlValList;
+    StmtResult: TSqlVal;
+    //Used when resolving catalog names to overcome
+    //schema / ctalog etc lookup ambiguities.
+    //TODO - Handle catalog / correlation name conflicts correctly.
+    ResolvedSymEnt: TSqlSymEntry;
+    //Used when evaluating predicates.
+    QueryCursors: TSqlCursors;
   end;
 
   //Expect some level of coercion allowed between literal types, and
@@ -99,6 +101,7 @@ type
   //This is what you'd expect a basic language type to be.
 
   TSQLGeneralType = (
+    //TODO - Null,
     sgtExactNumeric,
     sgtApproxNumeric,
     sgtNatString,
@@ -147,11 +150,29 @@ type
   protected
     function GetValType: TSqlGeneralType;
     procedure SetValType(ValType: TSqlGeneralType);
+    function GetExactVal: int64;
+    procedure SetExactVal(Val: int64);
+    function GetApproxVal: double;
+    procedure SetApproxVal(Val: double);
+    function GetStrVal: string;
+    procedure SetStrVal(Val: string);
+    function GetDateTimeVal: TDateTime;
+    procedure SetDateTimeVal(Val: TDateTime);
+    function GetRelation: TSqlRelation;
+    procedure SetRelation(Val: TSqlRelation);
+    function GetTruthVal: TSqlSynTruth;
+    procedure SetTruthVal(Val: TSqlSynTruth);
   public
     class function MakeFromRelation(R: TSqlRelation): TSqlVal;
     class function VToR(V: TSqlVal): TSqlRelation;
     destructor Destroy; override;
     property ValType: TSqlGeneralType read GetValType write SetValType;
+    property ExactVal: int64 read GetExactVal write SetExactVal;
+    property ApproxVal: double read GetApproxVal write SetApproxVal;
+    property StrVal: string read GetStrVal write SetStrVal;
+    property TimeVal: TDateTime read GetDateTimeVal write SetDateTimeVal;
+    property Relation: TSqlRelation read GetRelation write SetRelation;
+    property TruthVal: TSqlSynTruth read GetTruthVal write SetTruthVal;
   end;
 
   //The way I am doing relations here is pretty "dumb-ass" and
@@ -316,7 +337,7 @@ type
     FSyms: TStringList;
     FOwnerNode: TObject; //TSqlSynNode.
   protected
-    function DoAscending(Name: string; Func: TLookupMethod): TSqlSymEntry;
+    function DoAscending(Name: string; Func: TLookupMethod; var FoundTab: TSqlSymTab): TSqlSymEntry;
     class function SLookup(ST: TSqlSymTab; Name: string): TSqlSymEntry;
     class function SLookupQualified(ST: TSqlSymTab; Name: string): TSqlSymEntry;
   public
@@ -329,13 +350,20 @@ type
                      Node: TObject;
                      Val: TReffed);
 
-    function AscendingLookup(Name: string): TSqlSymEntry;
-    function AscendingLookupQualified(Name: string): TSqlSymEntry;
+    function AscendingLookup(Name: string; var FoundTab: TSqlSymTab): TSqlSymEntry; overload;
+    function AscendingLookup(Name: string): TSqlSymEntry; overload;
+    function AscendingLookupQualified(Name: string; var FoundTab: TSqlSymTab): TSqlSymEntry; overload;
+    function AscendingLookupQualified(Name: string): TSqlSymEntry; overload;
 
     class function NameIsQualified(Name: string): boolean;
 
     function Lookup(Name: string): TSqlSymEntry;
     function LookupQualified(Name: string): TSqlSymEntry;
+
+    function FindByTab(Tab: TReffed; var i: integer): TSqlSYmEntry;
+    function FindByVal(Val: TReffed; var i: integer): TSqlSymEntry;
+    function FindByNode(Node: TObject; var i: integer): TSqlSymEntry;
+    function FindByRelation(Relation: TSqlRelation; var i: integer): TSqlSymEntry;
 
     function EntryToQualified(Entry: TSqlSymEntry): string;
     function NameToQualified(Name: string): string;
@@ -396,7 +424,6 @@ const
   S_SYMTAB_NOT_FOUND = 'Symbol table delete: not found';
   S_SYMTAB_ZLEN_NAME = 'Symbol for insert, delete or lookup is empty';
   S_SYMTAB_INS_QUAL_NAME = 'Symbol table insert: Qualified names not allowed.';
-  S_SYMTAB_MAKE_QUAL_VIA_ANON_SYMTAB = 'Attempt to make a qualified name via an anonymous symtab';
   S_SYMTAB_NEED_UNQUALIFIED_NAME = 'Need unqualified name for qualified resolution: ';
   S_VALUE_NOT_A_RELATION = 'SQLValue not a relation';
   S_NO_FIELD_INFO_BUILDING_RELATION = 'No field info building SQL relation: ';
@@ -406,12 +433,13 @@ const
   S_RENAME_COLS_NULL_INPUT = 'Rename columns: null input.';
   S_RENAME_COLS_INCONSISTENT_COUNT = 'Rename columns: inconsitent column count';
   S_RENAME_BAD_COL_NAME = 'Rename columns: bad column name';
+  S_WRONG_ACCESSOR_FOR_TYPE = 'Wrong SQL val accessor for type: ';
 
 { Misc functions }
 
 function NullOrDefaultEval(C: TSqlEvalContext): boolean;
 begin
-  result := (not Assigned(C)) or (C.ContextRec.EvalMode = sevDefault);
+  result := (not Assigned(C)) or (C.EvalMode = sevDefault);
 end;
 
 procedure AppendVal(var L: TSqlValList; V: TSqlVal);
@@ -496,7 +524,7 @@ begin
   for i := 0 to Pred(FSyms.Count) do
     (FSyms.Objects[i] as TSqlSymEntry).Release;
   FSyms.Free;
-  if Assigned(FOwnerNode) then
+  if Assigned(FOwnerNode) and ((FOwnerNode as TSqlSynNode).SymTab = self) then
     (FOwnerNode as TSqlSynNode).SymTab := nil;
   inherited;
 end;
@@ -533,26 +561,48 @@ begin
   FSyms.AddObject(Name, Ent);
 end;
 
-function TSqlSymTab.DoAscending(Name: string; Func: TLookupMethod): TSqlSymEntry;
+function TSqlSymTab.DoAscending(Name: string; Func: TLookupMethod; var FoundTab: TSqlSymTab): TSqlSymEntry;
 var
   ST: TSqlSymTab;
 begin
   ST := self;
   result := nil;
+  FoundTab := nil;
   while (not Assigned(result)) and Assigned(ST) do
   begin
     result := Func(ST, Name);
+    if Assigned(result) then
+    begin
+      FoundTab := ST;
+      Assert(Result.FContainerTab = FoundTab);
+    end
+    else
+      ST := ST.ParentTab;
   end;
 end;
 
-function TSqlSymTab.AscendingLookup(Name: string): TSqlSymEntry;
+function TSqlSymTab.AscendingLookup(Name: string; var FoundTab: TSqlSymTab): TSqlSymEntry;
 begin
-  result := DoAscending(Name, SLookup);
+  result := DoAscending(Name, SLookup, FoundTab);
+end;
+
+function TSqlSymTab.AscendingLookup(Name: string): TSqlSymEntry;
+var
+  Tmp: TSqlSymTab;
+begin
+  result := DoAscending(Name, SLookup, Tmp);
+end;
+
+function TSqlSymTab.AscendingLookupQualified(Name: string; var FoundTab: TSqlSymTab): TSqlSymEntry;
+begin
+  result := DoAscending(Name, SLookupQualified, FoundTab);
 end;
 
 function TSqlSymTab.AscendingLookupQualified(Name: string): TSqlSymEntry;
+var
+  Tmp: TSqlSymTab;
 begin
-  result := DoAscending(Name, SLookupQualified);
+  result := DoAscending(Name, SLookupQualified, Tmp);
 end;
 
 class function TSqlSymTab.SLookup(ST: TSqlSymTab; Name: string): TSqlSymEntry;
@@ -610,11 +660,22 @@ begin
   PTab := self;
   while Assigned(PTab) do
   begin
-    if not (Assigned(PTab.ParentTab) = (Length(PTab.SymTabName) > 0)) then
-      raise ESqlSynInternalException.CreateCtxt(S_SYMTAB_MAKE_QUAL_VIA_ANON_SYMTAB, self.FOwnerNode, nil);
-    if Length(PTab.SymTabName) > 0 then
+    //Correlation names can be inserted into temporary symtabs,
+    //but those do not change the name resolution for permanent symtabs.
+    if not (PTab.FTabType in [stttTopLevel, stttSchema, stttModule]) then
     begin
-      result := PTab.SymTabName + '.' + result;
+      //Temp symtabs should still have parents, and we expect the name resolution to
+      //be the same in those parent tabs in cases where this fn called.
+      //TODO - Warning here?
+      PTab := PTab.ParentTab;
+    end
+    else
+    begin
+      //Top level tab or named.
+      Assert((Length(PTab.SymTabName) > 0) or (not Assigned(PTab.ParentTab)));
+
+      if Assigned(PTab.ParentTab) then
+        result := PTab.SymTabName + '.' + result;
       PTab := PTab.ParentTab;
     end;
   end;
@@ -631,12 +692,93 @@ begin
   PTab := self;
   while Assigned(PTab) do
   begin
-    if not (Assigned(PTab.ParentTab) = (Length(PTab.SymTabName) > 0)) then
-      raise ESqlSynInternalException.CreateCtxt(S_SYMTAB_MAKE_QUAL_VIA_ANON_SYMTAB, self.FOwnerNode, nil);
-    if Length(PTab.SymTabName) > 0 then
+    //Correlation names can be inserted into temporary symtabs,
+    //but those do not change the name resolution for permanent symtabs.
+    if not (PTab.FTabType in [stttTopLevel, stttSchema, stttModule]) then
     begin
-      result := PTab.SymTabName + '.' + result;
+      //Temp symtabs should still have parents, and we expect the name resolution to
+      //be the same in those parent tabs in cases where this fn called.
+      //TODO - Warning here?
       PTab := PTab.ParentTab;
+    end
+    else
+    begin
+      //Top level tab or named.
+      Assert((Length(PTab.SymTabName) > 0) or (not Assigned(PTab.ParentTab)));
+
+      if Assigned(PTab.ParentTab) then
+        result := PTab.SymTabName + '.' + result;
+      PTab := PTab.ParentTab;
+    end;
+  end;
+end;
+
+function TSqlSymTab.FindByTab(Tab: TReffed; var i: integer): TSqlSYmEntry;
+var
+  j: integer;
+begin
+  i := -1;
+  result := nil;
+  for j := 0 to Pred(FSyms.Count) do
+  begin
+    if (FSyms.Objects[j] as TSqlSYmEntry).FTab = Tab then
+    begin
+      result := FSyms.Objects[j] as TSqlSYmEntry;
+      i := j;
+      exit;
+    end;
+  end;
+end;
+
+function TSqlSymTab.FindByVal(Val: TReffed; var i: integer): TSqlSymEntry;
+var
+  j: integer;
+begin
+  i := -1;
+  result := nil;
+  for j := 0 to Pred(FSyms.Count) do
+  begin
+    if (FSyms.Objects[j] as TSqlSYmEntry).FVal = Val then
+    begin
+      result := FSyms.Objects[j] as TSqlSYmEntry;
+      i := j;
+      exit;
+    end;
+  end;
+end;
+
+function TSqlSymTab.FindByNode(Node: TObject; var i: integer): TSqlSymEntry;
+var
+  j: integer;
+begin
+  i := -1;
+  result := nil;
+  for j := 0 to Pred(FSyms.Count) do
+  begin
+    if (FSyms.Objects[j] as TSqlSYmEntry).FNode = Node then
+    begin
+      result := FSyms.Objects[j] as TSqlSYmEntry;
+      i := j;
+      exit;
+    end;
+  end;
+end;
+
+function TSqlSymTab.FindByRelation(Relation: TSqlRelation; var i: integer): TSqlSymEntry;
+var
+  j: integer;
+begin
+  i := -1;
+  result := nil;
+  for j := 0 to Pred(FSyms.Count) do
+  begin
+    if Assigned((FSyms.Objects[j] as TSqlSYmEntry).FVal)
+      and ((FSyms.Objects[j] as TSqlSYmEntry).FVal.ValType = sgtRelation)
+      and ((FSyms.Objects[j] as TSqlSymEntry).FVal.Relation = Relation) then
+    begin
+      result := FSyms.Objects[j] as TSqlSYmEntry;
+      i := j;
+      exit;
     end;
   end;
 end;
@@ -704,9 +846,95 @@ end;
 
 class function TSqlVal.VToR(V: TSqlVal): TSqlRelation;
 begin
-  if not Assigned(V) and (V.FValData.FValType = sgtRelation) then
+  if not (Assigned(V) and (V.FValData.FValType = sgtRelation)) then
     raise ESqlSynInternalException.Create(S_VALUE_NOT_A_RELATION);
   result := V.FValData.Relation;
+end;
+
+function TSqlVal.GetExactVal: int64;
+begin
+  if not (FValData.FValType in [sgtExactNumeric]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  result := FValData.ExactVal;
+end;
+
+procedure TSqlVal.SetExactVal(Val: int64);
+begin
+  if not (FValData.FValType in [sgtExactNumeric]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  FValData.ExactVal := Val;
+end;
+
+function TSqlVal.GetApproxVal: double;
+begin
+  if not (FValData.FValType in [sgtApproxNumeric]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  result := FValData.ApproxVal;
+end;
+
+procedure TSqlVal.SetApproxVal(Val: double);
+begin
+  if not (FValData.FValType in [sgtApproxNumeric]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  FValData.ApproxVal := Val;
+end;
+
+function TSqlVal.GetStrVal: string;
+begin
+  if not (FValData.FValType in [sgtNatString, sgtString, sgtBitString, sgtHexString]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  result := FValData.StrData;
+end;
+
+procedure TSqlVal.SetStrVal(Val: string);
+begin
+  if not (FValData.FValType in [sgtNatString, sgtString, sgtBitString, sgtHexString]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  //TODO - Validate string data? Similar to parser routines, or done
+  //elsewhere in type system?
+  FValData.StrData := Val;
+end;
+
+function TSqlVal.GetDateTimeVal: TDateTime;
+begin
+  if not (FValData.FValType in [sgtDate, sgtTime, sgtTimestamp]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  result := FValData.TimeVal;
+end;
+
+procedure TSqlVal.SetDateTimeVal(Val: TDateTime);
+begin
+  if not (FValData.FValType in [sgtDate, sgtTime, sgtTimestamp]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  FValData.TimeVal := Val;
+end;
+
+function TSqlVal.GetRelation: TSqlRelation;
+begin
+  if not (FValData.FValType in [sgtRelation]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  result := FValData.Relation;
+end;
+
+procedure TSqlVal.SetRelation(Val: TSqlRelation);
+begin
+  if not (FValData.FValType in [sgtRelation]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  FValData.Relation := Val;
+end;
+
+function TSqlVal.GetTruthVal: TSqlSynTruth;
+begin
+  if not (FValData.FValType in [sgtTruthValue]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  result := FValData.TruthVal;
+end;
+
+procedure TSqlVal.SetTruthVal(Val: TSqlSynTruth);
+begin
+  if not (FValData.FValType in [sgtTruthValue]) then
+    raise ESqlSynInternalException.Create(S_WRONG_ACCESSOR_FOR_TYPE + IntToStr(Ord(FValData.FValType)));
+  FValData.TruthVal := Val;
 end;
 
 destructor TSqlVal.Destroy;
@@ -717,28 +945,6 @@ begin
 end;
 
 { TSqlRelation }
-
-{
-    FColDefs: TSqlRelationColDefs;
-    FContainedRelations: TSqlValList;
-
-    FCalculatedRows: TList; //TSQLCalcRowStruct
-    FContainedRows: TList; //TSqlContainedRowStruct
-    FBaseTableRows: TList; //TSqlBaseRowStruct
-
-  TSQLCalcRowStruct = record
-    Vals: TSqlValList;  // Values, one per field.
-  end;
-  PSQLCalcRowStruct = ^TSqlCalcRowStruct;
-
-  TSqlContainedRowStruct = record
-    RowIndexes: array of integer; //Row mapping, one per contained relation.
-  end;
-  PSQLContainedRowStruct = ^TSQLContainedRowStruct;
-
-  PSqlBaseRowStruct = TReffedList;
-
-}
 
 constructor TSqlRelation.Create;
 begin
@@ -830,28 +1036,28 @@ class function TSqlRelation.TableIdentToRelation(T: TObject; TableName: string):
 
   procedure SetupTableMeta(TblMeta: TMemAPITableMetadata);
   var
-    INames: TStringList;
+    FNames: TStringList;
     i: integer;
     FT: TMDBFieldType;
   begin
-    INames := TblMeta.GetIndexNames;
+    FNames := TblMeta.GetFieldNames;
     try
-      SetLength(result.FColDefs, INames.Count);
-      for i := 0 to Pred(INames.Count) do
+      SetLength(result.FColDefs, FNames.Count);
+      for i := 0 to Pred(FNames.Count) do
       begin
-        if Pos('.', INames[i]) > 0 then
-          raise ESqlSynException.CreateCtxt(S_FIELD_NAME_BUILDING_RELATION + INames[i], nil, nil);
+        if Pos('.', FNames[i]) > 0 then
+          raise ESqlSynException.CreateCtxt(S_FIELD_NAME_BUILDING_RELATION + FNames[i], nil, nil);
         //TODO - Other field name checks when building field name.
-        if not TblMeta.FieldInfo(INames[i], FT) then
-          raise ESQLSynException.CreateCtxt(S_NO_FIELD_INFO_BUILDING_RELATION + INames[i], nil, nil);
-        result.FColDefs[i].BaseFieldName := INames[i];
-        result.FColDefs[i].Name := UpperCase(INames[i]);
+        if not TblMeta.FieldInfo(FNames[i], FT) then
+          raise ESQLSynException.CreateCtxt(S_NO_FIELD_INFO_BUILDING_RELATION + FNames[i], nil, nil);
+        result.FColDefs[i].BaseFieldName := FNames[i];
+        result.FColDefs[i].Name := UpperCase(FNames[i]);
         result.FColDefs[i].Resolve := srrBaseTableField;
         result.FColDefs[i].BaseFieldOffset := i;
         //TODO - No inherent type info in the col definition?
       end;
     finally
-      INames.Free;
+      FNames.Free;
     end;
   end;
 
@@ -974,8 +1180,12 @@ begin
 end;
 
 function TMemAPITablePtrAccess.NextRowFields: TMemStreamableList;
+var
+  NCursor: TMemDBCursor;
 begin
-  FCursor := Table.API_DataLocate(FAssociatedTransaction, FTidLocalHint, FCursor, ptNext, '');
+  NCursor := Table.API_DataLocate(FAssociatedTransaction, FTidLocalHint, FCursor, ptNext, '');
+  FCursor.Free;
+  FCursor := NCursor;
   if Assigned(FCursor) then
     result := Table.API_DataRawFieldList(FAssociatedTransaction, FTidLocalHint, FCursor)
   else

@@ -105,4 +105,13 @@ object SQLFrm: TSQLFrm
     Width = 80.000000000000000000
     OnClick = LoadBtnClick
   end
+  object SelectTest: TButton
+    Height = 22.000000000000000000
+    Position.X = 8.000000000000000000
+    Position.Y = 40.000000000000000000
+    TabOrder = 9
+    Text = 'Select, Preds'
+    Width = 80.000000000000000000
+    OnClick = SelectTestClick
+  end
 end

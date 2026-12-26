@@ -4566,6 +4566,12 @@ end;
 
 { TMemDBTablePersistent }
 
+// AddAllRowProhibitForTableMod:
+// For correctness, could prevent add and let row-by-row checking
+// catch the conflict, but this is here because we want
+// to abort the other transaction, and not let tiny modifications
+//  stop a big format change: let the administrative ops override the
+//  user ops in this case, so prohibit all other mods to table data.
 function TMemDBTablePersistent.AddAllRowProhibitForTableMod(const Tid:TTransactionId): boolean;
 begin
   //Must serialise against all commit lock actions - both the check in

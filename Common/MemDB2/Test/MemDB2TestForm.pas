@@ -1315,7 +1315,9 @@ begin
     else
     begin
       FEvent.WaitFor(INFINITE);
-      Sleep(500); //Long enough for other thread to start modifying.
+      Sleep(20);
+      //Long enough for other thread to start modifying, not long enough
+      //for it to complete.
       T := FSession.StartTransaction(amWriteRWShare);
       try
         DBAPI := T.GetAPI;
@@ -1902,7 +1904,7 @@ procedure TMainForm.ConcurrencyBtnClick(Sender: TObject);
     end;
   end;
 
-  procedure ConcurrentFormatChange;
+procedure ConcurrentFormatChangeAsync;
 
   var
     T: TMemDBTransaction;
@@ -2002,9 +2004,16 @@ procedure TMainForm.ConcurrencyBtnClick(Sender: TObject);
         end
         else
         begin
-          LogFail('FAIL: Unexpected exceptions :');
-          LogTimeIncr(' Format change thread: ' + Mod1.FMsg);
-          LogTimeIncr(' RowMod thread: ' + Mod2.FMsg);
+          if Mod2.FExcept and Mod1.FExcept then
+            LogFail('FAIL: More exceptions than expected:')
+          else if (not Mod2.FExcept) and Mod1.FExcept then
+            LogFail('FAIL: Different exceptions from expected:')
+          else //(not Mod2.FExcept) and (not Mod1.FExcept)
+            LogFail('FAIL: Fewer exceptions than expected:');
+          if Mod1.FExcept then
+            LogTimeIncr(' Format change thread: ' + Mod1.FMsg);
+          if Mod2.FExcept then
+            LogTimeIncr(' RowMod thread: ' + Mod2.FMsg);
         end;
       finally
         Mod1.Free;
@@ -2012,6 +2021,235 @@ procedure TMainForm.ConcurrencyBtnClick(Sender: TObject);
       end;
     finally
       SyncEvent.Free;
+    end;
+  end;
+
+
+  procedure ConcurrentFormatChangeSynchronous;
+
+    procedure ConcurrentFormatChangeSetup;
+    var
+      T: TMemDBTransaction;
+      DBAPI: TMemAPIDatabase;
+      TMeta: TMemAPITableMetadata;
+      TDat: TMemAPITableData;
+      DataRec: TMemDbFieldDataRec;
+      i: integer;
+    begin
+      ClearUninitRec(DataRec);
+
+      ResetClick(Sender);
+      T := FSession.StartTransaction(amWriteExclusive);
+      try
+        DBAPI := T.GetAPI;
+        try
+          DBAPI.CreateTable('Test table');
+          TMeta := DBAPI.GetAPIObjectFromEntity('Test table', APITableMetadata) as TMemAPITableMetadata;
+          try
+            TMeta.CreateField('IntField', ftInteger);
+            TMeta.CreateIndex('IntIndex', 'IntField', []);
+          finally
+            TMeta.Free;
+          end;
+        finally
+          DBAPI.Free;
+        end;
+        T.CommitAndFree;
+      except
+        on E: Exception do
+        begin
+          T.RollbackAndFree;
+          LogTimeIncr('Error: ' + E.Message);
+          raise;
+        end;
+      end;
+      T := FSession.StartTransaction(amWriteExclusive);
+      try
+        DBAPI := T.GetAPI;
+        try
+          TDat := DBAPI.GetAPIObjectFromEntity('Test table', APITableData) as TMemAPITableData;
+          try
+            DataRec.FieldType := ftInteger;
+            for i := 0 to Pred(LIMIT) do
+            begin
+              TDat.Append;
+              DataRec.i32Val := i;
+              TDat.WriteField('IntField', DataRec);
+              TDat.Post;
+            end;
+          finally
+            TDat.Free;
+          end;
+        finally
+          DBAPI.Free;
+        end;
+        T.CommitAndFree;
+      except
+        on E: Exception do
+        begin
+          T.RollbackAndFree;
+          LogTimeIncr('Error: ' + E.Message);
+          raise;
+        end;
+      end;
+      LogTimeIncr('Concurrent format change set-up OK');
+    end;
+
+
+    procedure ConcFmtChange(FormatCommitFirst: boolean; FormatInternalFirst: boolean; Iso: TMDBIsolationLevel);
+
+      procedure DoFormatChange(T: TMemDBTransaction);
+      var
+        DBAPI: TMemAPIDatabase;
+        Meta: TMemAPITableMetadata;
+      begin
+        DBAPI := T.GetAPI;
+        try
+          Meta := DBAPI.GetAPIObjectFromEntity('Test table', APITableMetadata) as TMemAPITableMetadata;
+          try
+            Meta.CreateField('IntField2', ftInteger);
+            Meta.CreateIndex('IntIndex2', 'IntField2', []);
+          finally
+            Meta.Free;
+          end;
+        finally
+          DBAPI.Free;
+        end;
+      end;
+
+      procedure DoRowChange(T: TMemDBTransaction);
+      var
+        DBAPI: TMemAPIDatabase;
+        Dat: TMemAPITableData;
+        DataRec: TMemDbFieldDataRec;
+      begin
+        ClearUninitRec(DataRec);
+        DBAPI := T.GetAPI;
+        try
+          Dat := DBAPI.GetAPIObjectFromEntity('Test table', APITableData) as TMemAPITableData;
+          try
+            DataRec.FieldType := ftInteger;
+            DataRec.i32Val := 42;
+            Dat.FindByIndex('IntIndex', DataRec);
+            DataRec.i32Val := 43;
+            Dat.WriteField('IntField', DataRec);
+            Dat.Post;
+          finally
+            Dat.Free;
+          end;
+        finally
+          DBAPI.Free;
+        end;
+      end;
+
+    var
+      FmtT, RowT: TMemDBTransaction;
+      FirstT, SecondT: TMemDBTransaction;
+      ErrSecond: boolean;
+      StrFirst, StrSecond: string;
+    begin
+      //use strs for logging here, exceptions later on.
+      if FormatCommitFirst then
+        StrFirst := 'Commit table format first'
+      else
+        StrFirst := 'Commit row change first';
+      if FormatInternalFirst then
+        StrSecond := 'Table format executed first'
+      else
+        StrSecond := 'Row change executed first';
+
+      LogTimeIncr('Concurrent format change ('
+        + MDBIsoStrings[Iso] + ', ' + StrFirst + ', ' + StrSecond + ')');
+
+      FmtT := FSession.StartTransaction(amWriteRWShare, amLazyWrite, Iso);
+      RowT := FSession.StartTransaction(amWriteRWShare, amLazyWrite, Iso);
+      if FormatCommitFirst then
+      begin
+        FirstT := FmtT;
+        SecondT := RowT;
+      end
+      else
+      begin
+        FirstT := RowT;
+        SecondT := FmtT;
+      end;
+      ErrSecond := false;
+      try
+        try
+          if FormatInternalFirst then
+          begin
+            DoFormatChange(FmtT);
+            DoRowChange(RowT);
+          end
+          else
+          begin
+            DoRowChange(RowT);
+            DoFormatChange(FmtT);
+          end;
+          FirstT.CommitAndFree;
+        except
+          on E: Exception do
+          begin
+            FirstT.RollbackAndFree;
+            raise Exception.Create('Concurrent format change, First Txion failed: ' +E.Message);
+          end;
+        end;
+        SecondT.CommitAndFree;
+      except
+        on E:Exception do
+        begin
+            ErrSecond := true;
+            StrSecond := E.Message;
+            SecondT.RollbackAndFree;
+        end;
+      end;
+
+      //OK, what do we expect to happen?
+
+      //iso ReadRepeatable.
+      //Row Change First, Row commit first:
+      //Expect works: format changes pin row after row commited.
+      //Row change second, Row commit first.
+      //Expect works: format changes pin row after row commited.
+      //Row Change First, Row commit second:
+      //Expect fails: Row commit (second txion) out of date.
+      //Row change second, Row commit second.
+      //Expect fails: Row commit (second txion) out of date.
+
+      //iso Snapshot.
+      //Row Change First, Row commit first:
+      //Expect works: format changes pin row from latest, not from index.
+      //Row change second, Row commit first.
+      //Expect works: all row ops before format change pinning from latest.
+      //Row Change First, Row commit second:
+      //Expect fails: Whether pinned or not from index, fmt change between pin an commit.
+      //Row change second, Row commit second.
+      //Expect fails: Whether pinned or not from index, fmt change between pin an commit.
+
+      if iso in [ilReadRepeatable, ilSnapshot] then
+      begin
+        if not (ErrSecond = FormatCommitFirst) then
+          raise Exception.Create('Txion success not as expected for ilReadRepeatable');
+      end
+      else
+        raise Exception.Create('Test run at unexpected iso level.');
+    end;
+
+  var
+    FmtCommitFirst, FmtInternalFirst: boolean;
+    Iso: TMDBIsolationLevel;
+
+  begin
+    for Iso := ilReadRepeatable to ilSnapshot do
+    begin
+      for FmtCommitFirst := false to true do
+      begin
+        for FmtInternalFirst := false to true do
+        begin
+          ConcurrentFormatChangeSetup;
+          ConcFmtChange(FmtCommitFirst, FmtInternalFirst, Iso);
+        end;
+      end;
     end;
   end;
 
@@ -2038,8 +2276,16 @@ begin
   Setup;
   SerialisableRowAdd;
   { Change-format row mod }
+
+  //We are not testing row-prohibit locks here, (unlike previous
+  //non-deterministic test), so expect them not to play a part.
+  //I am happy table/row prohibit locks work. Will add back another test
+  //for them if that part of the code changes.
+  ConcurrentFormatChangeSynchronous;
+
+  //Now asynchrnous test which test row prohibit locks.
   LogTimeIncr('Warning: This test not deterministic, might fail ...');
-  ConcurrentFormatChange;
+  ConcurrentFormatChangeAsync;
 end;
 
 type
